@@ -1,0 +1,33 @@
+{
+  "name": "noteweave",
+  "version": "0.5.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "note-agent": "./src/cli.ts"
+  },
+  "scripts": {
+    "start": "node src/cli.ts",
+    "test": "node --test test/*.ts",
+    "typecheck": "tsc --noEmit",
+    "desktop:build": "tsc -p desktop/tsconfig.json && tsc -p desktop/tsconfig.renderer.json",
+    "desktop": "npm run desktop:build && electron .",
+    "package:mac": "npm run desktop:build && electron-packager . Noteweave --platform=darwin --arch=arm64,x64 --app-bundle-id=local.notesteward.desktop --out=dist --overwrite --ignore=^/dist --ignore=^/test --no-asar",
+    "package:win": "npm run desktop:build && electron-packager . Noteweave --platform=win32 --arch=x64,arm64 --out=dist --overwrite --ignore=^/dist --ignore=^/test --no-asar"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.0",
+    "@types/node": "24.13.3",
+    "electron": "^45.4.1",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "diff": "^9.0.0",
+    "markdown-it": "^15.0.3"
+  },
+  "productName": "Noteweave",
+  "main": "desktop-dist/main.js"
+}

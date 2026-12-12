@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "allowImportingTsExtensions": false,
+    "rootDir": ".",
+    "outDir": "../desktop-dist",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+  },
+  "include": ["main.ts", "preload.cts"]
+}
