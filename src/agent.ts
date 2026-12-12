@@ -3,11 +3,11 @@ import path from "node:path";
 import { model, ingest } from "./model.ts";
 import type { Part } from "./model.ts";
 import { createToolRegistry, loadPluginTools } from "./tools/registry.ts";
+import { recallMemories } from "./memory.ts";
 import {
   encodeLinkSegment,
   note,
   readNote,
-  records,
   save,
   search,
 } from "./vault.ts";
@@ -118,7 +118,7 @@ export async function draft(
       task: instruction,
       style: profile(root),
       target: forced ?? null,
-      preferences: records(root, "memory"),
+      preferences: recallMemories(root, instruction),
       examples: examples.map(load),
     },
   ];
