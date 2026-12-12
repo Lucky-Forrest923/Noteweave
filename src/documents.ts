@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
-import { terms } from "./vault.ts";
+import { selectPassagesBm25 } from "./retrieval.ts";
 import { imageUrl } from "./images.ts";
 import { convertOffice } from "./office.ts";
 const options = {
@@ -103,29 +103,5 @@ export function documentText(file: string) {
   }
 }
 export function selectPassages(text: string, query: string) {
-  if (text.length <= 65000) return text;
-  const needles = terms(query);
-  const pieces = [];
-  for (let i = 0; i < text.length; i += 2200) {
-    const body = text.slice(i, i + 2400);
-    const score = [...terms(body)]
-      .filter((t) => needles.has(t))
-      .reduce((n, t) => n + t.length, 0);
-    pieces.push({ i, body, score });
-  }
-  const top = pieces
-    .slice()
-    .sort((a, b) => b.score - a.score || a.i - b.i)
-    .slice(0, 20);
-  const selected = Array.from(
-    new Set([pieces[0], ...top, pieces[pieces.length - 1]]),
-  ).sort((a, b) => a.i - b.i);
-  return (
-    "长文节选；共 " +
-    pieces.length +
-    " 段，本次读取 " +
-    selected.length +
-    " 段。\n" +
-    selected.map((x) => "【字符偏移 " + x.i + "】\n" + x.body).join("\n")
-  );
+  return selectPassagesBm25(text, query);
 }
