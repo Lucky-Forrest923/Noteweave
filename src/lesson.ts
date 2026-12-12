@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { model } from "./model.ts";
 import { hash, state, search, readNote, save } from "./vault.ts";
+import { recordStudyInteraction } from "./memory.ts";
 
 type Step = { explanation: string; question: string };
 type Source = { path: string; text: string };
@@ -70,6 +71,17 @@ export async function advanceLesson(root: string, session: string, revision: num
       (!done && (typeof result.question !== "string" || !result.question.trim()))) throw Error("教学回复不完整，请重试");
   const step = { explanation: result.explanation.trim(), question: done ? "" : result.question.trim() };
   commit(directory(root, session), revision, prior ? { answer, step } : { session, goal: answer, sources, step });
+  if (prior) {
+    try {
+      recordStudyInteraction(root, {
+        paths: prior.sources.map((s) => s.path),
+        goal: prior.goal,
+        completed: done,
+      });
+    } catch {
+      // Non-fatal mastery ledger update.
+    }
+  }
   return lesson(root, session);
 }
 export async function lessonProposal(root: string, session: string) {

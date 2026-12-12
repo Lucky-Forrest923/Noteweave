@@ -21,8 +21,12 @@ import {
   records,
   save,
   search,
-  terms,
 } from "./vault.ts";
+import {
+  maybeLearnFromTurn,
+  recallMemories,
+  recallPastTurns,
+} from "./memory.ts";
 
 type Citation = { path: string; quote: string };
 type Turn = {
@@ -109,19 +113,7 @@ export async function respond(
   const candidates = new Map<string, NoteHit>(
     hits.map((hit) => [hit.path, hit]),
   );
-  const queryTerms = terms(question);
-  const recalled = records(root, "turns")
-    .filter((t) => t.session !== session)
-    .map((t) => ({
-      time: t.time,
-      question: t.question,
-      score: [...terms(t.question)].filter(
-        (k) => k.length > 1 && queryTerms.has(k),
-      ).length,
-    }))
-    .filter((t) => t.score > 0)
-    .sort((a, b) => b.score - a.score || b.time.localeCompare(a.time))
-    .slice(0, 3);
+  const recalled = recallPastTurns(root, session, question, 3);
   const mode =
     modes[question.split(/\s/u)[0]] ??
     "直接回答，也可以根据线索提出一个有意义的追问。";
@@ -142,7 +134,7 @@ export async function respond(
         past,
         earlierUserMessages: recalled,
         notes: pages,
-        preferences: records(root, "memory"),
+        preferences: recallMemories(root, question, scope),
         style: profile(root),
       }),
     },
@@ -337,22 +329,7 @@ export async function respond(
     citations,
   };
   save(root, "turns", turn);
-  const preference = result.preference;
-  let learned = "";
-  if (
-    typeof preference === "string" &&
-    preference.trim() &&
-    question.includes(preference) &&
-    /以后|今后|我习惯|记住|我偏好|我喜欢/.test(preference) &&
-    !records(root, "memory").some((r) => r.rule === preference)
-  ) {
-    const id = save(root, "memory", {
-      scope: "对话中表达的偏好",
-      rule: preference,
-      session,
-    });
-    learned = "\n已记住 " + preference + "（" + id + "）";
-  }
+  const learned = maybeLearnFromTurn(root, session, question, result);
   return {
     reply:
       (tool === "brainstorming"
@@ -428,7 +405,7 @@ export async function revise(root: string, id: string, feedback: string) {
           before: prior.before,
           draft: prior.after,
           style: profile(root),
-          preferences: records(root, "memory"),
+          preferences: recallMemories(root, feedback),
         }),
       },
     ],
