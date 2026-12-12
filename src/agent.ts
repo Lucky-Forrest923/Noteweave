@@ -2,6 +2,7 @@ import { profile } from "./profile.ts";
 import path from "node:path";
 import { model, ingest } from "./model.ts";
 import type { Part } from "./model.ts";
+import { createToolRegistry, loadPluginTools } from "./tools/registry.ts";
 import {
   encodeLinkSegment,
   note,
@@ -152,6 +153,12 @@ export async function draft(
     ...examples,
     ...candidates.map((hit) => hit.path),
   ]);
+  const pluginTools = (await loadPluginTools()).filter((t) =>
+    t.scopes?.includes("agent"),
+  );
+  const registry = createToolRegistry([], pluginTools);
+  const agentCatalog = registry.formatPromptCatalog("agent");
+  const usedTools = new Set<string>();
   const system =
     "你是个人笔记编辑。先弄清任务与资料中的主题，必要时 search 查准主题，read 阅读相关笔记理解其结构与深度。每轮选择一个动作：" +
     '{"action":"search","query":"主题或体裁"}，{"action":"read","paths":["候选路径"]}，或 ' +
@@ -162,7 +169,8 @@ export async function draft(
     "根据用户实际提出的保存意图选择 destination：笔记库用 vault，系统桌面用 desktop，其他位置或只要文件用 export。未提出外部位置时默认 vault。外部导出时只给文件名，应用负责打开保存窗口。不得把外部位置写进库内路径。" +
     (destination && destination !== "vault"
       ? "本次只生成待导出的独立文稿，使用 draft，target 只给文件名，保存位置由应用处理。"
-      : "");
+      : "") +
+    (agentCatalog ? "\n扩展检索工具：\n" + agentCatalog : "");
 
   for (let i = 0; i < 9; i++) {
     const action = await model(
@@ -282,10 +290,29 @@ export async function draft(
         exportOnly,
         destination: resolved,
       };
-    } else
+    } else {
+      const agentCall = await registry.executeCall(
+        action,
+        {
+          root,
+          question: instruction,
+          registerCandidate: (hit) => allowed.add(hit.path),
+        },
+        usedTools,
+        "agent",
+      );
+      if (agentCall.handled) {
+        context.push({
+          action: agentCall.action,
+          ...agentCall.args,
+          result: agentCall.outcome,
+        });
+        continue;
+      }
       context.push({
         error: "请先 search，按命中路径 read，再使用合法的 draft 动作",
       });
+    }
   }
   throw Error("达到模型工具调用轮数上限，本轮未生成提案");
 }
