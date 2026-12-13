@@ -439,10 +439,13 @@ test("静态资产与安全契约检查：grain 无实时滤镜、HTML 置顶无
   const aboveIdx = html.indexOf('id="compose-above"');
   const toolbarIdx = html.indexOf('class="toolbar"');
   assert.ok(aboveIdx > 0 && toolbarIdx > aboveIdx, "整理素材与附件浮层必须位于聊天栏工具横线上方");
+  assert.match(html, /id="aside-resizer"/);
+  assert.match(html, /id="compose-resizer"/);
 
   const renderer = await fsp.readFile(path.join(repoDir, "desktop/renderer.ts"), "utf8");
   assert.doesNotMatch(renderer, /\.style\./);
   assert.doesNotMatch(renderer, /Ctrl\+V/);
+  assert.match(renderer, /adoptedStyleSheets/);
 
   const css = await fsp.readFile(path.join(repoDir, "desktop/style.css"), "utf8");
   assert.match(css, /html\[data-theme="dark"\]/);
@@ -456,4 +459,6 @@ test("静态资产与安全契约检查：grain 无实时滤镜、HTML 置顶无
   assert.match(css, /Palatino Linotype/);
   assert.match(css, /html\[data-font="sans"\]/);
   assert.match(css, /textarea::placeholder\s*\{[^}]*font-family:\s*var\(--ui\)/);
+  assert.match(css, /--aside-w/);
+  assert.match(css, /--input-h/);
 });

@@ -239,6 +239,52 @@ let busyTimer: number | undefined;
 let stageResetTimer: number | undefined;
 let dragDepth = 0;
 
+const layoutSheet = new CSSStyleSheet();
+document.adoptedStyleSheets = [...document.adoptedStyleSheets, layoutSheet];
+let customAsideWidth: number | null = null;
+let manualInputHeight: number | null = null;
+let customInputHeight: number | null = null;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function maxAsideWidth(): number {
+  return Math.max(180, Math.min(440, Math.floor(window.innerWidth * 0.44)));
+}
+
+function maxInputHeight(): number {
+  return Math.max(52, Math.min(280, Math.floor(window.innerHeight * 0.38)));
+}
+
+function syncLayoutVars() {
+  const vars: string[] = [];
+  if (customAsideWidth !== null) vars.push(`--aside-w: ${customAsideWidth}px;`);
+  if (customInputHeight !== null) vars.push(`--input-h: ${customInputHeight}px;`);
+  layoutSheet.replaceSync(vars.length ? `:root { ${vars.join(" ")} }` : "");
+}
+
+function autoGrowInput() {
+  if (manualInputHeight !== null) {
+    customInputHeight = clamp(manualInputHeight, 52, maxInputHeight());
+    syncLayoutVars();
+    return;
+  }
+  if (!input.value) {
+    if (customInputHeight !== null) {
+      customInputHeight = null;
+      syncLayoutVars();
+    }
+    return;
+  }
+  customInputHeight = 52;
+  syncLayoutVars();
+  const autoLimit = Math.min(168, maxInputHeight());
+  const next = clamp(input.scrollHeight, 52, autoLimit);
+  customInputHeight = next > 52 ? next : null;
+  syncLayoutVars();
+}
+
 declare function markdownit(options: { html: boolean }): {
   render(text: string): string;
   disable(rules: string[]): unknown;
@@ -1976,6 +2022,7 @@ function drawLesson() {
 
 async function restore(autoStudy = true) {
   input.value = "";
+  autoGrowInput();
   files = [];
   filePages = {};
   renderFiles();
@@ -2159,7 +2206,10 @@ for (const control of modes) {
   };
 }
 
-input.oninput = paint;
+input.oninput = () => {
+  autoGrowInput();
+  paint();
+};
 input.onkeydown = (event) => {
   if (event.key === "Enter" && !event.isComposing && !event.shiftKey) {
     event.preventDefault();
@@ -2388,6 +2438,7 @@ get<HTMLFormElement>("compose").onsubmit = (event) => {
         renderSessions();
       }
       input.value = "";
+      autoGrowInput();
       files = [];
       filePages = {};
       renderFiles();
@@ -2480,4 +2531,128 @@ void work(async () => {
   applyThemeAttribute();
   applyFontAttribute();
   await restore();
+});
+
+const asideResizer = get("aside-resizer");
+let asideRaf: number | undefined;
+let pendingAsideX = 0;
+let asideActive = false;
+
+asideResizer.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || document.body.classList.contains("reading")) return;
+  event.preventDefault();
+  asideActive = true;
+  pendingAsideX = event.clientX;
+  asideResizer.setPointerCapture(event.pointerId);
+  document.body.classList.add("resizing-col");
+});
+
+asideResizer.addEventListener("pointermove", (event) => {
+  if (!asideActive) return;
+  pendingAsideX = event.clientX;
+  if (asideRaf !== undefined) return;
+  asideRaf = window.requestAnimationFrame(() => {
+    asideRaf = undefined;
+    if (!asideActive) return;
+    customAsideWidth = clamp(pendingAsideX, 180, maxAsideWidth());
+    syncLayoutVars();
+  });
+});
+
+function stopAsideResize(event?: PointerEvent) {
+  if (!asideActive) return;
+  asideActive = false;
+  if (asideRaf !== undefined) {
+    window.cancelAnimationFrame(asideRaf);
+    asideRaf = undefined;
+  }
+  document.body.classList.remove("resizing-col");
+  if (event && asideResizer.hasPointerCapture(event.pointerId)) {
+    asideResizer.releasePointerCapture(event.pointerId);
+  }
+}
+
+asideResizer.addEventListener("pointerup", stopAsideResize);
+asideResizer.addEventListener("pointercancel", stopAsideResize);
+asideResizer.addEventListener("lostpointercapture", () => stopAsideResize());
+asideResizer.addEventListener("dblclick", () => {
+  customAsideWidth = null;
+  syncLayoutVars();
+});
+
+const composeResizer = get("compose-resizer");
+let composeRaf: number | undefined;
+let composeStartY = 0;
+let composeStartH = 52;
+let pendingComposeY = 0;
+let composeActive = false;
+
+composeResizer.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  composeActive = true;
+  composeStartY = event.clientY;
+  pendingComposeY = event.clientY;
+  composeStartH = input.getBoundingClientRect().height || 52;
+  composeResizer.setPointerCapture(event.pointerId);
+  document.body.classList.add("resizing-row");
+});
+
+composeResizer.addEventListener("pointermove", (event) => {
+  if (!composeActive) return;
+  pendingComposeY = event.clientY;
+  if (composeRaf !== undefined) return;
+  composeRaf = window.requestAnimationFrame(() => {
+    composeRaf = undefined;
+    if (!composeActive) return;
+    const next = clamp(
+      composeStartH + (composeStartY - pendingComposeY),
+      52,
+      maxInputHeight(),
+    );
+    manualInputHeight = next;
+    customInputHeight = next;
+    syncLayoutVars();
+  });
+});
+
+function stopComposeResize(event?: PointerEvent) {
+  if (!composeActive) return;
+  composeActive = false;
+  if (composeRaf !== undefined) {
+    window.cancelAnimationFrame(composeRaf);
+    composeRaf = undefined;
+  }
+  document.body.classList.remove("resizing-row");
+  if (event && composeResizer.hasPointerCapture(event.pointerId)) {
+    composeResizer.releasePointerCapture(event.pointerId);
+  }
+}
+
+composeResizer.addEventListener("pointerup", stopComposeResize);
+composeResizer.addEventListener("pointercancel", stopComposeResize);
+composeResizer.addEventListener("lostpointercapture", () => stopComposeResize());
+composeResizer.addEventListener("dblclick", () => {
+  manualInputHeight = null;
+  autoGrowInput();
+});
+
+window.addEventListener("resize", () => {
+  let changed = false;
+  if (customAsideWidth !== null) {
+    const nextW = clamp(customAsideWidth, 180, maxAsideWidth());
+    if (nextW !== customAsideWidth) {
+      customAsideWidth = nextW;
+      changed = true;
+    }
+  }
+  if (manualInputHeight !== null) {
+    const nextH = clamp(manualInputHeight, 52, maxInputHeight());
+    if (nextH !== manualInputHeight) {
+      manualInputHeight = nextH;
+      customInputHeight = nextH;
+      changed = true;
+    }
+  }
+  if (changed) syncLayoutVars();
 });
