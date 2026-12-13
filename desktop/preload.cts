@@ -1,11 +1,13 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 type ThemeMode = "light" | "dark" | "system";
+type FontMode = "serif" | "sans";
 type Settings = {
   vault: string;
   endpoint: string;
   model: string;
   theme?: ThemeMode;
+  font?: FontMode;
 };
 type RunOptions = {
   scope?: string;

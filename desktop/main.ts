@@ -41,11 +41,13 @@ import {
 } from "./vault-local.js";
 
 type ThemeMode = "light" | "dark" | "system";
+type FontMode = "serif" | "sans";
 type Settings = {
   vault: string;
   endpoint: string;
   model: string;
   theme?: ThemeMode;
+  font?: FontMode;
 };
 
 const defaults: Settings = {
@@ -53,6 +55,7 @@ const defaults: Settings = {
   endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1",
   model: "qwen3.8-max",
   theme: "system",
+  font: "serif",
 };
 const STAGE_PREFIX = "@@NOTEWEAVE_STAGE@@";
 const CANCELLED_MARKER = "@@AGENT_CANCELLED@@";
@@ -68,6 +71,10 @@ function normalizeTheme(raw: unknown): ThemeMode {
   return raw === "light" || raw === "dark" || raw === "system" ? raw : "system";
 }
 
+function normalizeFont(raw: unknown): FontMode {
+  return raw === "sans" || raw === "serif" ? raw : "serif";
+}
+
 function normalizeSettings(raw: Partial<Settings> | undefined): Settings {
   return {
     vault: typeof raw?.vault === "string" ? raw.vault : defaults.vault,
@@ -75,6 +82,7 @@ function normalizeSettings(raw: Partial<Settings> | undefined): Settings {
       typeof raw?.endpoint === "string" ? raw.endpoint : defaults.endpoint,
     model: typeof raw?.model === "string" ? raw.model : defaults.model,
     theme: normalizeTheme(raw?.theme),
+    font: normalizeFont(raw?.font),
   };
 }
 

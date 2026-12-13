@@ -442,6 +442,7 @@ test("静态资产与安全契约检查：grain 无实时滤镜、HTML 置顶无
 
   const renderer = await fsp.readFile(path.join(repoDir, "desktop/renderer.ts"), "utf8");
   assert.doesNotMatch(renderer, /\.style\./);
+  assert.doesNotMatch(renderer, /Ctrl\+V/);
 
   const css = await fsp.readFile(path.join(repoDir, "desktop/style.css"), "utf8");
   assert.match(css, /html\[data-theme="dark"\]/);
@@ -452,4 +453,7 @@ test("静态资产与安全契约检查：grain 无实时滤镜、HTML 置顶无
   assert.match(css, /--muted:\s*#c4baa9/i);
   assert.match(css, /--placeholder:\s*#afa494/i);
   assert.match(css, /#compose-above[\s\S]*bottom:\s*calc\(100% \+ 10px\)/);
+  assert.match(css, /Palatino Linotype/);
+  assert.match(css, /html\[data-font="sans"\]/);
+  assert.match(css, /textarea::placeholder\s*\{[^}]*font-family:\s*var\(--ui\)/);
 });

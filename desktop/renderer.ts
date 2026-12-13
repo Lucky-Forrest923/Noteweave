@@ -1,9 +1,11 @@
 type ThemeMode = "light" | "dark" | "system";
+type FontMode = "serif" | "sans";
 type Settings = {
   vault: string;
   endpoint: string;
   model: string;
   theme?: ThemeMode;
+  font?: FontMode;
 };
 type Proposal = {
   id: string;
@@ -199,6 +201,7 @@ let settings: Settings = {
   endpoint: "",
   model: "",
   theme: "system",
+  font: "serif",
 };
 let lastSavedSettingsJson = "";
 let systemDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
@@ -268,17 +271,35 @@ function applyThemeAttribute() {
   );
 }
 
+function applyFontAttribute() {
+  document.documentElement.dataset.font = settings.font === "sans" ? "sans" : "serif";
+}
+
 async function persistSettingsIfChanged() {
   const payload: Settings = {
     vault: settings.vault,
     endpoint: settings.endpoint,
     model: settings.model,
     theme: settings.theme ?? "system",
+    font: settings.font ?? "serif",
   };
   const serialized = JSON.stringify(payload);
   if (serialized === lastSavedSettingsJson) return;
   lastSavedSettingsJson = serialized;
   await api.save(payload);
+}
+
+function setFontMode(next: FontMode) {
+  settings.font = next;
+  applyFontAttribute();
+  void persistSettingsIfChanged();
+  if (panelMode === "settings" && settingsTab === "model") {
+    for (const btn of panel.querySelectorAll<HTMLButtonElement>(
+      ".font-option",
+    )) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.fontMode === next));
+    }
+  }
 }
 
 function setThemeMode(next: ThemeMode) {
@@ -440,7 +461,7 @@ function paint() {
         : "输入笔记标题或想学懂的问题"
     : mode === "search"
       ? "输入检索词"
-      : "输入问题、整理要求，或拖入 / Ctrl+V 粘贴截图";
+      : "输入问题或整理要求，支持拖入素材、粘贴截图";
   if (!settings.vault) input.placeholder = "选择本地笔记库后开始";
   if (proposal) input.placeholder = "输入修改意见，按回车修订";
   input.disabled = !enabled;
@@ -1149,6 +1170,30 @@ function renderModelSettingsContent(container: HTMLElement) {
   }
   themeGroup.append(themeLabel, themeSegment);
 
+  const fontGroup = document.createElement("div");
+  fontGroup.className = "settings-field";
+  const fontLabel = document.createElement("span");
+  fontLabel.className = "settings-field-label";
+  fontLabel.textContent = "正文字体";
+  const fontSegment = document.createElement("div");
+  fontSegment.className = "theme-segment";
+  const fontOptions: Array<{ id: FontMode; label: string }> = [
+    { id: "serif", label: "书卷衬线 · 温润沉浸" },
+    { id: "sans", label: "现代无衬线 · 中英混排清爽" },
+  ];
+  const activeFont = settings.font === "sans" ? "sans" : "serif";
+  for (const opt of fontOptions) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "theme-option font-option";
+    btn.dataset.fontMode = opt.id;
+    btn.textContent = opt.label;
+    btn.setAttribute("aria-pressed", String(activeFont === opt.id));
+    btn.onclick = () => setFontMode(opt.id);
+    fontSegment.append(btn);
+  }
+  fontGroup.append(fontLabel, fontSegment);
+
   const makeField = (
     labelText: string,
     value: string,
@@ -1224,6 +1269,7 @@ function renderModelSettingsContent(container: HTMLElement) {
 
   form.append(
     themeGroup,
+    fontGroup,
     endpointField.wrap,
     modelField.wrap,
     keyField.wrap,
@@ -2423,12 +2469,15 @@ window
 void work(async () => {
   settings = await api.load();
   settings.theme = settings.theme ?? "system";
+  settings.font = settings.font === "sans" ? "sans" : "serif";
   lastSavedSettingsJson = JSON.stringify({
     vault: settings.vault,
     endpoint: settings.endpoint,
     model: settings.model,
     theme: settings.theme,
+    font: settings.font,
   });
   applyThemeAttribute();
+  applyFontAttribute();
   await restore();
 });
