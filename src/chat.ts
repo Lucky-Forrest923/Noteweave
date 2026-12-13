@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { model, ingest } from "./model.ts";
+import { model, ingest, summarizeVisualAttachment } from "./model.ts";
 import { draft, exportTitle, type NoteDestination } from "./agent.ts";
 import { profile } from "./profile.ts";
 import {
@@ -66,10 +66,11 @@ export async function respond(
   question: string,
   scope?: string,
   files: string[] = [],
+  pageSpecs?: Record<string, string>,
 ): Promise<ChatResult> {
   const attachments = await Promise.all(
-    files.map((f) =>
-      ingest(
+    files.map(async (f) => {
+      const source = await ingest(
         root,
         f,
         files.find(
@@ -78,8 +79,20 @@ export async function respond(
             path.resolve(f).slice(0, -path.extname(f).length) + ".srt",
         ),
         question,
-      ),
-    ),
+        pageSpecs?.[f] ?? pageSpecs?.[path.resolve(f)],
+      );
+      if (source.parts.filter((p) => p.type === "image_url").length > 4) {
+        return {
+          rel: source.rel,
+          parts: await summarizeVisualAttachment(
+            source,
+            path.basename(f),
+            question,
+          ),
+        };
+      }
+      return source;
+    }),
   );
   const { past, summary } = await conversationContext(
     root,
@@ -172,6 +185,7 @@ export async function respond(
             [],
             undefined,
             destination,
+            pageSpecs,
           ),
         };
       if (
@@ -266,10 +280,21 @@ export async function respond(
           undefined,
           question,
         );
-        attachments.push(source);
-        context.push(...source.parts);
+        const prepared =
+          source.parts.filter((p) => p.type === "image_url").length > 4
+            ? {
+                rel: source.rel,
+                parts: await summarizeVisualAttachment(
+                  source,
+                  path.basename(rel),
+                  question,
+                ),
+              }
+            : source;
+        attachments.push(prepared);
+        context.push(...prepared.parts);
         outcome = {
-          source: source.rel,
+          source: prepared.rel,
           instruction: "保留适用的页码、幻灯片序号或单元格",
         };
       } else if (action === "web_search" && query) {

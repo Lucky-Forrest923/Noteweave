@@ -20,6 +20,60 @@ const convertedTypes = new Set(
 const metafiles = new Set([".emf", ".wmf"]);
 const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const maxSide = 3072;
+const nativeResizeThreshold = 2_000_000;
+const nativeMaxSide = 2048;
+
+function downscaleNativeImage(ext: string, bytes: Buffer): string | undefined {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "note-scale-"));
+  try {
+    const input = path.join(tmp, "source" + ext);
+    const output = path.join(tmp, "scaled.jpg");
+    fs.writeFileSync(input, bytes);
+    const options = { timeout: 45000, stdio: "pipe" as const };
+    if (process.platform === "darwin") {
+      execFileSync(
+        "/usr/bin/sips",
+        [
+          "-s",
+          "format",
+          "jpeg",
+          "-s",
+          "formatOptions",
+          "82",
+          "-Z",
+          String(nativeMaxSide),
+          input,
+          "--out",
+          output,
+        ],
+        options,
+      );
+    } else {
+      execFileSync(
+        "magick",
+        [
+          input + "[0]",
+          "-auto-orient",
+          "-resize",
+          `${nativeMaxSide}x${nativeMaxSide}>`,
+          "-quality",
+          "82",
+          output,
+        ],
+        options,
+      );
+    }
+    const scaled = fs.readFileSync(output);
+    if (scaled.length > 0 && scaled.length < bytes.length) {
+      return "data:image/jpeg;base64," + scaled.toString("base64");
+    }
+  } catch {
+    return undefined;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  return undefined;
+}
 
 export function imageUrl(
   file: string,
@@ -27,10 +81,15 @@ export function imageUrl(
   knownImage = false,
 ): string | undefined {
   const ext = path.extname(file).toLowerCase();
-  if (nativeTypes[ext])
+  if (nativeTypes[ext]) {
+    if (bytes.length > nativeResizeThreshold) {
+      const scaled = downscaleNativeImage(ext, bytes);
+      if (scaled) return scaled;
+    }
     return (
       "data:image/" + nativeTypes[ext] + ";base64," + bytes.toString("base64")
     );
+  }
   if (!convertedTypes.has(ext) && !metafiles.has(ext) && !knownImage)
     return undefined;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "note-image-"));

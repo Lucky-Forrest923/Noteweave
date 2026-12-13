@@ -7,5 +7,5 @@
     "outDir": "../desktop-dist",
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["main.ts", "preload.cts"]
+  "include": ["main.ts", "vault-local.ts", "preload.cts"]
 }

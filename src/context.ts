@@ -37,6 +37,7 @@ export async function conversationContext<T>(
     const r = await model(
       '你是会话记忆整理器。把旧摘要与记录合并为不超过1800字的续聊摘要。保留用户意图、约束、纠正、已决定与未决事项、来源路径、头脑风暴的进度和最后的问题。区分用户观点与助手推测。输出 JSON {"summary":"..."}。',
       [{ type: "text", text: JSON.stringify({ summary, records: chunk }) }],
+      "整理会话摘要",
     );
     if (
       typeof r.summary !== "string" ||

@@ -18,6 +18,19 @@ export const modelKey =
   (new URL(apiBase).origin === "https://api.openai.com"
     ? process.env.OPENAI_API_KEY
     : undefined);
+let fallbackStage = "";
+export function setFallbackStage(stage: string) {
+  fallbackStage = stage;
+}
+export function reportStage(stage: string) {
+  if (process.env.NOTE_PROGRESS !== "1") return;
+  const trimmed = stage.trim();
+  if (!trimmed) return;
+  process.stderr.write(
+    "\n@@NOTEWEAVE_STAGE@@" + JSON.stringify({ stage: trimmed }) + "\n",
+  );
+}
+
 async function request<T>(
   route: string,
   body: string | FormData,
@@ -33,6 +46,9 @@ async function request<T>(
   const headers: Record<string, string> = {};
   if (modelKey) headers.Authorization = "Bearer " + modelKey;
   if (typeof body === "string") headers["Content-Type"] = "application/json";
+  const effectiveStage =
+    stage === "生成回答" && fallbackStage ? fallbackStage : stage;
+  reportStage(effectiveStage);
   const signal = AbortSignal.timeout(timeout);
   try {
     const response = await fetch(base + "/" + route, {
@@ -120,22 +136,62 @@ export async function model(
       .replace(/\s*\x60\x60\x60$/, ""),
   );
 }
+export async function summarizeVisualAttachment(
+  source: { rel: string; parts: Part[] },
+  fileName: string,
+  instruction: string,
+): Promise<Part[]> {
+  const [textPart, ...images] = source.parts;
+  const resultParts: Part[] = [textPart];
+  const totalBatches = Math.max(1, Math.ceil(images.length / 8));
+  for (let offset = 0; offset < images.length; offset += 8) {
+    const result = await model(
+      '读取幻灯片或文档内嵌图片，返回 {"observations":"按页码、幻灯片和图片编号记录可见原文、图示关系、公式，以及与用户任务相关的细节。辨认不清的部分须注明。"}。',
+      [
+        {
+          type: "text",
+          text: JSON.stringify({ task: instruction, source: source.rel }),
+        },
+        ...images.slice(offset, offset + 8),
+      ],
+      `分批读图 · ${fileName}（第 ${offset / 8 + 1}/${totalBatches} 批）`,
+      300000,
+    );
+    if (
+      typeof result?.observations !== "string" ||
+      !result.observations.trim()
+    )
+      throw Error(`模型未返回 ${fileName} 的图片读取结果`);
+    resultParts.push({
+      type: "text",
+      text: JSON.stringify({
+        source: source.rel,
+        observations: result.observations,
+      }),
+    });
+  }
+  return resultParts;
+}
+
 export async function ingest(
   root: string,
   file: string,
   subtitle?: string,
   query = "",
+  pageSpec?: string,
 ) {
-  if (fs.statSync(file).size > 24_000_000)
-    throw Error("单个素材限 24 MB，请分段后导入");
+  if (fs.statSync(file).size > 100_000_000)
+    throw Error("单个素材限 100 MB，请压缩或拆分后导入");
   const bytes = fs.readFileSync(file),
-    ext = path.extname(file).toLowerCase();
-  const rel = "note-sources/" + hash(bytes) + "/" + path.basename(file);
+    ext = path.extname(file).toLowerCase(),
+    base = path.basename(file);
+  const rel = "note-sources/" + hash(bytes) + "/" + base;
   const dest = inside(root, rel);
   const image = imageUrl(file, bytes);
   const parts: Part[] = [];
   let text = "";
   if (image) {
+    reportStage(`读取素材 · ${base}`);
     parts.push({ type: "image_url", image_url: { url: image } });
   } else if (
     [".wav", ".mp3", ".m4a", ".mp4", ".webm", ".ogg", ".flac"].includes(ext)
@@ -144,14 +200,18 @@ export async function ingest(
       root,
       ".note-agent/transcripts/" + hash(bytes) + ".srt",
     );
-    if (subtitle) text = fs.readFileSync(subtitle, "utf8");
-    else if (fs.existsSync(cache)) text = fs.readFileSync(cache, "utf8");
-    else {
+    if (subtitle) {
+      reportStage(`读取字幕 · ${base}`);
+      text = fs.readFileSync(subtitle, "utf8");
+    } else if (fs.existsSync(cache)) {
+      reportStage(`读取缓存转写 · ${base}`);
+      text = fs.readFileSync(cache, "utf8");
+    } else {
       const form = new FormData();
       form.append(
         "file",
         new Blob([new Uint8Array(bytes)]),
-        path.basename(file),
+        base,
       );
       form.append("model", process.env.NOTE_ASR_MODEL || "whisper-1");
       form.append("response_format", "srt");
@@ -159,14 +219,15 @@ export async function ingest(
         "audio/transcriptions",
         form,
         (r) => r.text(),
-        "音频转写",
+        `音频转写 · ${base}`,
         180000,
       );
       if (!text.includes("-->")) throw Error("转写服务未返回带时间戳的 SRT");
       atomic(cache, text);
     }
   } else if (ext === ".pdf") {
-    const pdf = readPdf(file);
+    reportStage(`解析 PDF · ${base}`);
+    const pdf = readPdf(file, query, pageSpec);
     text = pdf.text;
     for (const page of pdf.images)
       parts.push(
@@ -176,7 +237,12 @@ export async function ingest(
   } else if (
     [".docx", ".xlsx", ".pptx", ".ppt", ".doc", ".xls"].includes(ext)
   ) {
-    const document = documentText(file);
+    reportStage(
+      [".pptx", ".ppt"].includes(ext)
+        ? `解析课件 · ${base}`
+        : `解析文档 · ${base}`,
+    );
+    const document = documentText(file, query, pageSpec);
     text = document.text;
     for (const image of document.images) {
       parts.push(
@@ -184,13 +250,14 @@ export async function ingest(
         { type: "image_url", image_url: { url: image.url } },
       );
     }
-  } else if ([".txt", ".md", ".srt", ".vtt", ".csv"].includes(ext))
+  } else if ([".txt", ".md", ".srt", ".vtt", ".csv"].includes(ext)) {
+    reportStage(`读取素材 · ${base}`);
     text = bytes.toString("utf8");
-  else throw Error("不支持的素材格式 " + ext);
+  } else throw Error("不支持的素材格式 " + ext);
   if (!parts.length && !text.trim())
     throw Error("未提取到文字，扫描件请以图片导入");
   text = selectPassages(text, query);
-  atomic(dest, bytes);
+  if (!fs.existsSync(dest)) atomic(dest, bytes);
   parts.unshift({ type: "text", text: JSON.stringify({ source: rel, text }) });
   return { rel, parts };
 }
