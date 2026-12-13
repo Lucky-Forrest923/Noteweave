@@ -208,6 +208,8 @@ let session = "日常";
 let sessionMetas: SessionMeta[] = [];
 let editingSession: string | null = null;
 let confirmDeleteSession: string | null = null;
+let namingNewSession = false;
+let pendingDefaultName = "新会话";
 let files: string[] = [];
 let filePages: Record<string, string> = {};
 let vaultTree: VaultTree = { dirs: [], notes: [] };
@@ -358,6 +360,9 @@ function paint() {
           ? "添加素材，写下整理要求"
           : "写下此刻的想法";
   field("session-name").disabled = !settings.vault || busy;
+  button("new-session-btn").disabled = !settings.vault || busy;
+  button("new-session-btn").hidden = namingNewSession;
+  get("session-form").hidden = !namingNewSession;
   get("current").textContent =
     panelMode === "proposals"
       ? "历史提案"
@@ -2022,14 +2027,24 @@ button("stop-top").onclick = () => {
   if (working && cancellableRun) void api.cancel();
 };
 
-get<HTMLFormElement>("session-form").onsubmit = (event) => {
-  event.preventDefault();
+button("new-session-btn").onclick = () => {
   if (!settings.vault || working) return;
-  const typed = field("session-name").value.trim();
-  const nextName = typed || nextDefaultSessionName();
-  field("session-name").value = "";
   editingSession = null;
   confirmDeleteSession = null;
+  pendingDefaultName = nextDefaultSessionName();
+  namingNewSession = true;
+  const nameInput = field("session-name");
+  nameInput.value = "";
+  nameInput.placeholder = `取个标题？（留空默认「${pendingDefaultName}」）`;
+  paint();
+  nameInput.focus();
+};
+
+function commitNewSession(rawTitle: string, focusComposer: boolean) {
+  if (!namingNewSession) return;
+  namingNewSession = false;
+  const nextName = rawTitle.trim() || pendingDefaultName;
+  field("session-name").value = "";
   closePanel();
   session = nextName;
   if (mode === "study") mode = "chat";
@@ -2049,8 +2064,36 @@ get<HTMLFormElement>("session-form").onsubmit = (event) => {
   paint();
   void work(async () => {
     await restore();
-    input.focus();
+    if (focusComposer) input.focus();
   });
+}
+
+field("session-name").onkeydown = (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    namingNewSession = false;
+    field("session-name").value = "";
+    paint();
+    button("new-session-btn").focus();
+  }
+};
+
+field("session-name").onblur = () => {
+  window.setTimeout(() => {
+    if (!namingNewSession) return;
+    const form = get<HTMLFormElement>("session-form");
+    if (form.contains(document.activeElement)) return;
+    commitNewSession(
+      field("session-name").value,
+      document.activeElement === document.body,
+    );
+  }, 120);
+};
+
+get<HTMLFormElement>("session-form").onsubmit = (event) => {
+  event.preventDefault();
+  if (!settings.vault || working) return;
+  commitNewSession(field("session-name").value, true);
 };
 
 for (const control of modes) {

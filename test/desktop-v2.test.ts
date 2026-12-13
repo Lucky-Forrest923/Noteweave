@@ -430,11 +430,15 @@ test("静态资产与安全契约检查：grain 无实时滤镜、HTML 置顶无
     /http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:"/,
   );
   assert.doesNotMatch(html, /\sstyle\s*=|\sonclick\s*=/i);
+  const newBtnIdx = html.indexOf('id="new-session-btn"');
   const formIdx = html.indexOf('id="session-form"');
   const listIdx = html.indexOf('id="sessions"');
-  assert.ok(formIdx > 0 && listIdx > formIdx, "新建会话表单必须置于会话列表上方");
+  assert.ok(newBtnIdx > 0 && formIdx > newBtnIdx && listIdx > formIdx, "新建会话按钮与表单必须置于会话列表上方");
   const formTag = html.slice(formIdx, html.indexOf("</form>", formIdx));
   assert.doesNotMatch(formTag, /\brequired\b/);
+  const aboveIdx = html.indexOf('id="compose-above"');
+  const toolbarIdx = html.indexOf('class="toolbar"');
+  assert.ok(aboveIdx > 0 && toolbarIdx > aboveIdx, "整理素材与附件浮层必须位于聊天栏工具横线上方");
 
   const renderer = await fsp.readFile(path.join(repoDir, "desktop/renderer.ts"), "utf8");
   assert.doesNotMatch(renderer, /\.style\./);
@@ -445,4 +449,7 @@ test("静态资产与安全契约检查：grain 无实时滤镜、HTML 置顶无
   assert.match(css, /#161412/i);
   assert.match(css, /#e6dfd3/i);
   assert.match(css, /#cf6f53/i);
+  assert.match(css, /--muted:\s*#c4baa9/i);
+  assert.match(css, /--placeholder:\s*#afa494/i);
+  assert.match(css, /#compose-above[\s\S]*bottom:\s*calc\(100% \+ 10px\)/);
 });
