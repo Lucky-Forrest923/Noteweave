@@ -4,7 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { apply, listVault, save } from "../src/vault.ts";
@@ -331,6 +331,64 @@ test("桌面端同构 CLI 参数转发支持 search --scope 与 draft --target -
       assert.equal(proposal.target, "图论/新笔记.md");
       assert.match(proposal.diff, /Bellman-Ford/);
       assert.match(requests[0], /图论\/风格范例\.md/);
+    },
+  );
+});
+
+test("桌面端 --pages 索引映射参数可正确限定多文件场景下的页码范围", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "note-desktop-pages-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const root = path.join(tmp, "vault");
+  fs.mkdirSync(root, { recursive: true });
+  const pptxFile = path.join(tmp, "deck.pptx");
+  execFileSync(
+    process.env.NOTE_PYTHON ||
+      (process.platform === "win32" ? "python" : "python3"),
+    [
+      "-I",
+      "-c",
+      `
+import zipfile, sys
+with zipfile.ZipFile(sys.argv[1], 'w') as z:
+    z.writestr('ppt/presentation.xml', '<p xmlns:r="urn:r"><sldId r:id="a"/><sldId r:id="b"/><sldId r:id="c"/></p>')
+    z.writestr('ppt/_rels/presentation.xml.rels', '<Relationships><Relationship Id="a" Target="slides/slide1.xml"/><Relationship Id="b" Target="slides/slide2.xml"/><Relationship Id="c" Target="slides/slide3.xml"/></Relationships>')
+    z.writestr('ppt/slides/slide1.xml', '<s><p><t>第一页无关引言</t></p></s>')
+    z.writestr('ppt/slides/slide2.xml', '<s><p><t>第二页目标定理</t></p></s>')
+    z.writestr('ppt/slides/slide3.xml', '<s><p><t>第三页目标推论</t></p></s>')
+`,
+      pptxFile,
+    ],
+  );
+
+  const seenBodies: string[] = [];
+  await withMockModelServer(
+    (payload) => {
+      seenBodies.push(JSON.stringify(payload));
+      return { answer: "已按第 2-3 页整理。", citations: [] };
+    },
+    async (baseUrl) => {
+      const reply = JSON.parse(
+        await runCli(
+          root,
+          [
+            "--session",
+            "日常",
+            "ask",
+            "--file",
+            pptxFile,
+            "--pages",
+            "0=2-3",
+            "--json",
+            "--",
+            "整理课件",
+          ],
+          { NOTE_API_BASE: baseUrl, NOTE_API_KEY: "test-key" },
+        ),
+      ) as { reply: string };
+      assert.match(reply.reply, /已按第 2-3 页整理/);
+      assert.match(seenBodies[0], /第二页目标定理/);
+      assert.match(seenBodies[0], /第三页目标推论/);
+      assert.doesNotMatch(seenBodies[0], /第一页无关引言/);
     },
   );
 });

@@ -120,14 +120,51 @@ export async function model(
       .replace(/\s*\x60\x60\x60$/, ""),
   );
 }
+export async function summarizeVisualAttachment(
+  source: { rel: string; parts: Part[] },
+  fileName: string,
+  instruction: string,
+): Promise<Part[]> {
+  const [textPart, ...images] = source.parts;
+  const resultParts: Part[] = [textPart];
+  for (let offset = 0; offset < images.length; offset += 8) {
+    const result = await model(
+      '读取幻灯片或文档内嵌图片，返回 {"observations":"按页码、幻灯片和图片编号记录可见原文、图示关系、公式，以及与用户任务相关的细节。辨认不清的部分须注明。"}。',
+      [
+        {
+          type: "text",
+          text: JSON.stringify({ task: instruction, source: source.rel }),
+        },
+        ...images.slice(offset, offset + 8),
+      ],
+      `读取 ${fileName} 图片（第 ${offset / 8 + 1} 批）`,
+      300000,
+    );
+    if (
+      typeof result?.observations !== "string" ||
+      !result.observations.trim()
+    )
+      throw Error(`模型未返回 ${fileName} 的图片读取结果`);
+    resultParts.push({
+      type: "text",
+      text: JSON.stringify({
+        source: source.rel,
+        observations: result.observations,
+      }),
+    });
+  }
+  return resultParts;
+}
+
 export async function ingest(
   root: string,
   file: string,
   subtitle?: string,
   query = "",
+  pageSpec?: string,
 ) {
-  if (fs.statSync(file).size > 24_000_000)
-    throw Error("单个素材限 24 MB，请分段后导入");
+  if (fs.statSync(file).size > 100_000_000)
+    throw Error("单个素材限 100 MB，请压缩或拆分后导入");
   const bytes = fs.readFileSync(file),
     ext = path.extname(file).toLowerCase();
   const rel = "note-sources/" + hash(bytes) + "/" + path.basename(file);
@@ -166,7 +203,7 @@ export async function ingest(
       atomic(cache, text);
     }
   } else if (ext === ".pdf") {
-    const pdf = readPdf(file);
+    const pdf = readPdf(file, query, pageSpec);
     text = pdf.text;
     for (const page of pdf.images)
       parts.push(
@@ -176,7 +213,7 @@ export async function ingest(
   } else if (
     [".docx", ".xlsx", ".pptx", ".ppt", ".doc", ".xls"].includes(ext)
   ) {
-    const document = documentText(file);
+    const document = documentText(file, query, pageSpec);
     text = document.text;
     for (const image of document.images) {
       parts.push(
@@ -190,7 +227,7 @@ export async function ingest(
   if (!parts.length && !text.trim())
     throw Error("未提取到文字，扫描件请以图片导入");
   text = selectPassages(text, query);
-  atomic(dest, bytes);
+  if (!fs.existsSync(dest)) atomic(dest, bytes);
   parts.unshift({ type: "text", text: JSON.stringify({ source: rel, text }) });
   return { rel, parts };
 }

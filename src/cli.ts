@@ -43,6 +43,26 @@ function show(root: string, id: string) {
     p.after,
   );
 }
+function resolvePageSpecs(
+  files: string[] | undefined,
+  rawPages: string[] | undefined,
+): Record<string, string> | undefined {
+  if (!files?.length || !rawPages?.length) return undefined;
+  const specs: Record<string, string> = {};
+  for (const entry of rawPages) {
+    const match = entry.match(/^(\d+)=(.+)$/);
+    if (match) {
+      const target = files[Number(match[1])];
+      if (target && match[2].trim()) specs[target] = match[2].trim();
+    } else if (entry.trim()) {
+      const paged = files.filter((f) => /\.(pdf|pptx|ppt)$/i.test(f));
+      for (const target of paged.length ? paged : [files[0]]) {
+        specs[target] = entry.trim();
+      }
+    }
+  }
+  return Object.keys(specs).length ? specs : undefined;
+}
 async function main() {
   const {
     positionals: [cmd, ...args],
@@ -58,6 +78,7 @@ async function main() {
       task: { type: "string" },
       example: { type: "string", multiple: true },
       target: { type: "string" },
+      pages: { type: "string", multiple: true },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -79,7 +100,8 @@ async function main() {
       const p = await lessonProposal(root, v.session);
       return { ...p, diff: show(root, p.id) };
     }
-    case "ask":
+    case "ask": {
+      const pageSpecs = resolvePageSpecs(v.file, v.pages);
       if (args.length && v.json) {
         const result = await respond(
           root,
@@ -87,6 +109,7 @@ async function main() {
           args.join(" "),
           v.scope,
           v.file,
+          pageSpecs,
         );
         return "proposal" in result
           ? {
@@ -98,8 +121,9 @@ async function main() {
           : result;
       }
       if (args.length)
-        return answer(root, v.session, args.join(" "), v.scope, v.file);
+        return answer(root, v.session, args.join(" "), v.scope, v.file, pageSpecs);
       break;
+    }
     case "tree":
       return listVault(root);
     case "style":
@@ -128,6 +152,8 @@ async function main() {
         v.task ?? "按我的笔记风格整理素材",
         v.example ?? [],
         v.target,
+        undefined,
+        resolvePageSpecs(args, v.pages),
       );
       return v.json
         ? { ...p, diff: show(root, p.id) }

@@ -1,6 +1,11 @@
 import { contextBridge, ipcRenderer } from "electron";
 
-type RunOptions = { scope?: string; target?: string; examples?: string[] };
+type RunOptions = {
+  scope?: string;
+  target?: string;
+  examples?: string[];
+  pages?: Record<number, string>;
+};
 
 contextBridge.exposeInMainWorld("noteweave", {
   load: () => ipcRenderer.invoke("settings:load"),

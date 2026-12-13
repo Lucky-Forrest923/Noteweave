@@ -1,6 +1,6 @@
 import { profile } from "./profile.ts";
 import path from "node:path";
-import { model, ingest } from "./model.ts";
+import { model, ingest, summarizeVisualAttachment } from "./model.ts";
 import type { Part } from "./model.ts";
 import {
   encodeLinkSegment,
@@ -65,38 +65,29 @@ export async function draft(
   examples: string[],
   forced?: string,
   destination?: NoteDestination,
+  pageSpecs?: Record<string, string>,
 ) {
   const parts: Part[] = [];
   const sources: string[] = [];
   for (const file of files) {
     const stem = path.resolve(file).slice(0, -path.extname(file).length);
     const subtitle = files.find((f) => path.resolve(f) === stem + ".srt");
-    const source = await ingest(root, file, subtitle, instruction);
+    const pageSpec = pageSpecs?.[file] ?? pageSpecs?.[path.resolve(file)];
+    const source = await ingest(root, file, subtitle, instruction, pageSpec);
     const isPresentation = [".pptx", ".ppt"].includes(
       path.extname(file).toLowerCase(),
     );
-    if (isPresentation && source.parts.length > 1) {
-      const [text, ...images] = source.parts;
-      parts.push(text);
-      for (let offset = 0; offset < images.length; offset += 8) {
-        const result = await model(
-          '读取幻灯片内嵌图片，返回 {"observations":"按幻灯片和图片编号记录可见原文、图示关系、公式，以及与用户任务相关的细节。辨认不清的部分须注明。"}。',
-          [
-            txt({ task: instruction, source: source.rel }),
-            ...images.slice(offset, offset + 8),
-          ],
-          `读取 ${path.basename(file)} 图片（第 ${offset / 8 + 1} 批）`,
-          300000,
-        );
-        if (
-          typeof result?.observations !== "string" ||
-          !result.observations.trim()
-        )
-          throw Error(`模型未返回 ${path.basename(file)} 的图片读取结果`);
-        parts.push(
-          txt({ source: source.rel, observations: result.observations }),
-        );
-      }
+    const imageCount = source.parts.filter(
+      (p) => p.type === "image_url",
+    ).length;
+    if ((isPresentation && source.parts.length > 1) || imageCount > 4) {
+      parts.push(
+        ...(await summarizeVisualAttachment(
+          source,
+          path.basename(file),
+          instruction,
+        )),
+      );
     } else {
       parts.push(...source.parts);
     }

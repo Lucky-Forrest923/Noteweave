@@ -24,8 +24,14 @@ type MemoryEntry = {
   updatedAt?: string;
 };
 type VaultTree = { dirs: string[]; notes: string[] };
-type PanelMode = "proposals" | "style" | "memory" | null;
-type RunOptions = { scope?: string; target?: string; examples?: string[] };
+type PanelMode = "proposals" | "settings" | null;
+type SettingsTab = "model" | "style" | "memory";
+type RunOptions = {
+  scope?: string;
+  target?: string;
+  examples?: string[];
+  pages?: Record<number, string>;
+};
 type Turn = {
   question: string;
   answer: string;
@@ -61,14 +67,6 @@ const panel = get("panel");
 const modes = [
   ...document.querySelectorAll<HTMLButtonElement>("#modes button"),
 ];
-const manageButtons = [
-  ...document.querySelectorAll<HTMLButtonElement>("#manage button"),
-];
-const panelLabels: Record<Exclude<PanelMode, null>, string> = {
-  proposals: "历史提案",
-  style: "风格指南",
-  memory: "长期记忆",
-};
 const proposalStatusLabels: Record<
   ProposalSummary["status"],
   { text: string; cls: string }
@@ -87,18 +85,23 @@ const memoryCategoryLabels: Record<string, string> = {
 const basename = (file: string) => file.split(/[\\/]/).at(-1) ?? file;
 
 let settings: Settings = { vault: "", endpoint: "", model: "" };
+let apiKey = "",
+  showApiKey = false;
 let session = "日常",
   sessions = [session],
   files: string[] = [];
+let filePages: Record<string, string> = {};
 let vaultTree: VaultTree = { dirs: [], notes: [] };
 let selectedScope = "",
   targetNote = "",
   exampleNotes: string[] = [];
 let panelMode: PanelMode = null;
+let settingsTab: SettingsTab = "model";
 let styleText = "",
   styleEditing = false,
   styleFilter = "";
 const styleSelected = new Set<string>();
+let memoryItems: MemoryEntry[] = [];
 let proposal: Proposal | undefined;
 let mode = "chat",
   busy = false;
@@ -127,16 +130,31 @@ function paint() {
   get("hint").textContent = !settings.vault ? "" : mode === "study" ? "今天想学懂什么？"
     : mode === "search" ? "查找笔记中的字句" : mode === "draft" ? "添加素材，写下整理要求" : "写下此刻的想法";
   field("session-name").disabled = !settings.vault || busy;
-  get("current").textContent = panelMode ? panelLabels[panelMode] : session;
+  get("current").textContent =
+    panelMode === "proposals"
+      ? "历史提案"
+      : panelMode === "settings"
+        ? "设置"
+        : session;
   get("status").textContent = busy ? "处理中…" : "";
   const enabled = !busy && Boolean(settings.vault);
   button("vault").disabled = busy;
+  button("open-settings").disabled = busy;
+  button("open-settings").setAttribute(
+    "aria-pressed",
+    String(panelMode === "settings"),
+  );
+  button("open-proposals").disabled = !enabled;
+  button("open-proposals").setAttribute(
+    "aria-pressed",
+    String(panelMode === "proposals"),
+  );
   const studying = mode === "study";
   const complete = studying && lesson?.exchanges.at(-1)?.step.question === "";
   button("distill").textContent = studying ? "学习转笔记" : "讨论转笔记";
   button("distill").disabled = !enabled || (studying ? !lesson?.exchanges.length : !feed.hasChildNodes());
   button("close-panel").hidden = !panelMode;
-  button("close-panel").disabled = !enabled;
+  button("close-panel").disabled = busy;
   button("attach").disabled = !enabled || studying || mode === "search";
   const scopeSelect = get<HTMLSelectElement>("scope");
   scopeSelect.hidden = !settings.vault || studying || mode === "draft";
@@ -165,20 +183,20 @@ function paint() {
     control.disabled = !enabled;
     control.setAttribute("aria-pressed", String(control.dataset.mode === mode));
   }
-  for (const control of manageButtons) {
-    control.disabled = !enabled;
-    control.setAttribute("aria-pressed", String(control.dataset.panel === panelMode));
-  }
   for (const control of document.querySelectorAll<HTMLButtonElement>(
     "#proposal button, #session-form button",
   ))
     control.disabled = !enabled;
+  const panelEnabled =
+    !busy && (Boolean(settings.vault) || panelMode === "settings");
   for (const control of panel.querySelectorAll<
     HTMLButtonElement | HTMLInputElement | HTMLTextAreaElement
   >("button, input, textarea")) {
-    control.disabled = !enabled;
+    control.disabled = !panelEnabled;
   }
-  if (enabled && panelMode === "style") syncStyleControls();
+  if (enabled && panelMode === "settings" && settingsTab === "style") {
+    syncStyleControls();
+  }
   button("revise").disabled = !enabled || !input.value.trim();
 }
 function renderSessions() {
@@ -350,18 +368,10 @@ function renderProposalsPanel(items: ProposalSummary[]) {
   }
   panel.replaceChildren(head, list);
 }
-function renderStylePanel() {
-  const head = document.createElement("div");
-  head.className = "panel-head";
-  const h2 = document.createElement("h2");
-  h2.textContent = "写作风格指南";
-  const desc = document.createElement("p");
-  desc.textContent = "保存在 .note-agent/style.md，起草与润色笔记时会优先参考这里的习惯。";
-  head.append(h2, desc);
-
+function renderStyleContent(container: HTMLElement) {
   const currentSection = document.createElement("div");
   const currentTitle = document.createElement("h3");
-  currentTitle.textContent = "当前风格画像";
+  currentTitle.textContent = "当前风格画像（.note-agent/style.md）";
   currentSection.append(currentTitle);
 
   if (styleEditing) {
@@ -381,14 +391,14 @@ function renderStylePanel() {
         const res = await json<{ style: string }>("save-style", editor.value);
         styleText = res.style;
         styleEditing = false;
-        renderStylePanel();
+        renderSettingsPanel();
       });
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.textContent = "取消";
     cancelBtn.onclick = () => {
       styleEditing = false;
-      renderStylePanel();
+      renderSettingsPanel();
       paint();
     };
     actions.append(saveBtn, cancelBtn);
@@ -409,7 +419,7 @@ function renderStylePanel() {
     editBtn.textContent = "编辑指南";
     editBtn.onclick = () => {
       styleEditing = true;
-      renderStylePanel();
+      renderSettingsPanel();
       paint();
     };
     const clearBtn = document.createElement("button");
@@ -420,7 +430,7 @@ function renderStylePanel() {
       void work(async () => {
         const res = await json<{ style: string }>("save-style", "");
         styleText = res.style;
-        renderStylePanel();
+        renderSettingsPanel();
       });
     actions.append(editBtn, clearBtn);
     currentSection.append(preview, actions);
@@ -435,7 +445,7 @@ function renderStylePanel() {
     writeBtn.textContent = "手动编写";
     writeBtn.onclick = () => {
       styleEditing = true;
-      renderStylePanel();
+      renderSettingsPanel();
       paint();
     };
     actions.append(writeBtn);
@@ -512,24 +522,16 @@ function renderStylePanel() {
       const res = await json<{ style: string }>("learn-style", ...chosen);
       styleText = res.style;
       styleEditing = false;
-      renderStylePanel();
+      renderSettingsPanel();
     });
   learnActions.append(learnBtn);
 
   learnSection.append(learnTitle, pickerBar, pickerList, learnActions);
-  panel.replaceChildren(head, currentSection, learnSection);
+  container.replaceChildren(currentSection, learnSection);
   renderRows();
   syncStyleControls();
 }
-function renderMemoryPanel(items: MemoryEntry[]) {
-  const head = document.createElement("div");
-  head.className = "panel-head";
-  const h2 = document.createElement("h2");
-  h2.textContent = "长期记忆与偏好";
-  const desc = document.createElement("p");
-  desc.textContent = "保存在 .note-agent/memory/，对话与整理笔记时会自动按范围召回。";
-  head.append(h2, desc);
-
+function renderMemoryContent(container: HTMLElement) {
   const form = document.createElement("form");
   form.className = "memory-form";
   const scopeList = document.createElement("datalist");
@@ -567,16 +569,16 @@ function renderMemoryPanel(items: MemoryEntry[]) {
     const scope = scopeInput.value.trim() || "全局";
     void work(async () => {
       await json("remember", scope, rule);
-      const refreshed = await json<MemoryEntry[]>("memory");
-      renderMemoryPanel(refreshed);
+      memoryItems = await json<MemoryEntry[]>("memory");
+      renderSettingsPanel();
     });
   };
 
-  if (!items.length) {
+  if (!memoryItems.length) {
     const empty = document.createElement("p");
     empty.className = "panel-empty";
     empty.textContent = "暂无长期记忆。你可以在上方手动添加，或在对话中直接说明偏好。";
-    panel.replaceChildren(head, form, empty);
+    container.replaceChildren(form, empty);
     return;
   }
 
@@ -586,7 +588,7 @@ function renderMemoryPanel(items: MemoryEntry[]) {
     month: "numeric",
     day: "numeric",
   });
-  for (const item of items) {
+  for (const item of memoryItems) {
     const card = document.createElement("div");
     card.className = "panel-item";
     const row = document.createElement("div");
@@ -620,8 +622,8 @@ function renderMemoryPanel(items: MemoryEntry[]) {
     removeBtn.onclick = () =>
       void work(async () => {
         await json("forget", item.id);
-        const refreshed = await json<MemoryEntry[]>("memory");
-        renderMemoryPanel(refreshed);
+        memoryItems = await json<MemoryEntry[]>("memory");
+        renderSettingsPanel();
       });
     row.append(removeBtn);
     const body = document.createElement("div");
@@ -630,10 +632,168 @@ function renderMemoryPanel(items: MemoryEntry[]) {
     card.append(row, body);
     list.append(card);
   }
-  panel.replaceChildren(head, form, list);
+  container.replaceChildren(form, list);
 }
-async function openPanel(next: Exclude<PanelMode, null>) {
-  if (panelMode === next) {
+function renderModelSettingsContent(container: HTMLElement) {
+  const form = document.createElement("div");
+  form.className = "model-settings-form";
+
+  const makeField = (
+    labelText: string,
+    value: string,
+    type: "url" | "text" | "password",
+    placeholder: string,
+    onChange: (next: string) => void,
+    extraButton?: HTMLButtonElement,
+  ) => {
+    const wrap = document.createElement("label");
+    wrap.className = "settings-field";
+    const title = document.createElement("span");
+    title.className = "settings-field-label";
+    title.textContent = labelText;
+    const row = document.createElement("div");
+    row.className = "settings-field-row";
+    const el = document.createElement("input");
+    el.type = type;
+    el.value = value;
+    el.placeholder = placeholder;
+    if (type === "password") el.autocomplete = "off";
+    el.oninput = () => onChange(el.value);
+    el.onchange = () => {
+      if (type !== "password") void api.save(settings);
+    };
+    row.append(el);
+    if (extraButton) row.append(extraButton);
+    wrap.append(title, row);
+    return { wrap, input: el };
+  };
+
+  const endpointField = makeField(
+    "服务地址",
+    settings.endpoint,
+    "url",
+    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    (val) => {
+      settings.endpoint = val.trim();
+    },
+  );
+  const modelField = makeField(
+    "模型名称",
+    settings.model,
+    "text",
+    "qwen3.8-max",
+    (val) => {
+      settings.model = val.trim();
+    },
+  );
+
+  const toggleBtn = document.createElement("button");
+  toggleBtn.type = "button";
+  toggleBtn.textContent = showApiKey ? "隐藏" : "显示";
+  const keyField = makeField(
+    "API Key（本次窗口有效）",
+    apiKey,
+    showApiKey ? "text" : "password",
+    "输入 API Key",
+    (val) => {
+      apiKey = val;
+    },
+    toggleBtn,
+  );
+  toggleBtn.onclick = () => {
+    showApiKey = !showApiKey;
+    keyField.input.type = showApiKey ? "text" : "password";
+    toggleBtn.textContent = showApiKey ? "隐藏" : "显示";
+  };
+
+  const hint = document.createElement("p");
+  hint.className = "settings-hint";
+  hint.textContent =
+    "默认兼容阿里云百炼与 OpenAI Chat Completions 接口；API Key 仅保存在当前窗口内存中，不会写入配置文件。";
+
+  form.append(endpointField.wrap, modelField.wrap, keyField.wrap, hint);
+  container.replaceChildren(form);
+}
+function renderNeedVaultNotice(container: HTMLElement) {
+  const empty = document.createElement("p");
+  empty.className = "panel-empty";
+  empty.textContent =
+    "请先打开一个本地笔记库，即可管理该库的写作风格指南与长期记忆。";
+  const actions = document.createElement("div");
+  actions.className = "panel-actions";
+  const chooseBtn = document.createElement("button");
+  chooseBtn.type = "button";
+  chooseBtn.className = "primary";
+  chooseBtn.textContent = "选择笔记库";
+  chooseBtn.onclick = () => button("vault").click();
+  actions.append(chooseBtn);
+  container.replaceChildren(empty, actions);
+}
+function renderSettingsPanel() {
+  const head = document.createElement("div");
+  head.className = "panel-head";
+  const h2 = document.createElement("h2");
+  h2.textContent = "设置";
+  const desc = document.createElement("p");
+  desc.textContent =
+    "模型服务配置随应用保存；风格指南与长期记忆保存在当前笔记库的 .note-agent/ 中。";
+  head.append(h2, desc);
+
+  const tabs = document.createElement("div");
+  tabs.className = "settings-tabs";
+  tabs.setAttribute("role", "tablist");
+  const tabSpecs: Array<{ id: SettingsTab; label: string }> = [
+    { id: "model", label: "模型服务" },
+    { id: "style", label: "风格指南" },
+    { id: "memory", label: "长期记忆" },
+  ];
+  for (const spec of tabSpecs) {
+    const tabBtn = document.createElement("button");
+    tabBtn.type = "button";
+    tabBtn.className = "tab-btn";
+    tabBtn.textContent = spec.label;
+    tabBtn.setAttribute("aria-pressed", String(settingsTab === spec.id));
+    tabBtn.onclick = () => void switchSettingsTab(spec.id);
+    tabs.append(tabBtn);
+  }
+
+  const body = document.createElement("div");
+  if (settingsTab === "model") {
+    renderModelSettingsContent(body);
+  } else if (!settings.vault) {
+    renderNeedVaultNotice(body);
+  } else if (settingsTab === "style") {
+    renderStyleContent(body);
+  } else {
+    renderMemoryContent(body);
+  }
+  panel.replaceChildren(head, tabs, body);
+}
+async function switchSettingsTab(next: SettingsTab) {
+  if (settingsTab === next && panelMode === "settings") return;
+  await work(async () => {
+    settingsTab = next;
+    if (settings.vault) {
+      if (next === "style") {
+        await refreshTree();
+        const res = await json<{ style: string }>("style");
+        styleText = res.style;
+        styleEditing = false;
+        styleFilter = "";
+        styleSelected.clear();
+      } else if (next === "memory") {
+        await refreshTree();
+        memoryItems = await json<MemoryEntry[]>("memory");
+      }
+    }
+    renderSettingsPanel();
+  });
+}
+async function openPanel(
+  next: Exclude<PanelMode, null>,
+  preferredTab?: SettingsTab,
+) {
+  if (panelMode === next && (!preferredTab || settingsTab === preferredTab)) {
     closePanel();
     renderSessions();
     paint();
@@ -647,43 +807,76 @@ async function openPanel(next: Exclude<PanelMode, null>) {
       panel.hidden = false;
       renderSessions();
       renderProposalsPanel(items);
-    } else if (next === "style") {
-      await refreshTree();
-      const res = await json<{ style: string }>("style");
-      showProposal();
-      panelMode = next;
-      panel.hidden = false;
-      renderSessions();
-      styleText = res.style;
-      styleEditing = false;
-      styleFilter = "";
-      styleSelected.clear();
-      renderStylePanel();
     } else {
-      await refreshTree();
-      const items = await json<MemoryEntry[]>("memory");
+      const tab = preferredTab ?? settingsTab;
+      if (settings.vault && tab === "style") {
+        await refreshTree();
+        const res = await json<{ style: string }>("style");
+        styleText = res.style;
+        styleEditing = false;
+        styleFilter = "";
+        styleSelected.clear();
+      } else if (settings.vault && tab === "memory") {
+        await refreshTree();
+        memoryItems = await json<MemoryEntry[]>("memory");
+      }
       showProposal();
-      panelMode = next;
+      panelMode = "settings";
+      settingsTab = tab;
       panel.hidden = false;
       renderSessions();
-      renderMemoryPanel(items);
+      renderSettingsPanel();
     }
   });
 }
 function renderFiles() {
   get("attachments").replaceChildren(
     ...files.map((file, index) => {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.textContent = basename(file) + " ×";
-      chip.setAttribute("aria-label", "移除 " + basename(file));
-      chip.onclick = () => {
+      const chip = document.createElement("div");
+      chip.className = "attachment-chip";
+      const name = document.createElement("span");
+      name.className = "attachment-name";
+      name.textContent = basename(file);
+      name.title = file;
+      chip.append(name);
+
+      if (/\.(pdf|pptx|ppt)$/i.test(file)) {
+        const sep = document.createElement("span");
+        sep.className = "page-sep";
+        sep.textContent = "·";
+        const pageInput = document.createElement("input");
+        pageInput.type = "text";
+        pageInput.className = "page-range-input";
+        pageInput.placeholder = "全部页";
+        pageInput.title = "可选填写页码范围，例如 1-15 或 3, 8-12";
+        pageInput.setAttribute("aria-label", basename(file) + " 页码范围");
+        pageInput.value = filePages[file] ?? "";
+        pageInput.oninput = () => {
+          filePages[file] = pageInput.value;
+        };
+        pageInput.onkeydown = (event) => {
+          if (event.key === "Enter" && !event.isComposing) {
+            event.preventDefault();
+            input.focus();
+          }
+        };
+        chip.append(sep, pageInput);
+      }
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "chip-remove";
+      removeBtn.textContent = "×";
+      removeBtn.setAttribute("aria-label", "移除 " + basename(file));
+      removeBtn.onclick = () => {
         if (!busy) {
           files.splice(index, 1);
+          delete filePages[file];
           renderFiles();
           paint();
         }
       };
+      chip.append(removeBtn);
       return chip;
     }),
   );
@@ -740,7 +933,7 @@ async function runWith(
   ...args: string[]
 ) {
   await api.save(settings);
-  return api.run(command, args, session, field("key").value, extra);
+  return api.run(command, args, session, apiKey, extra);
 }
 async function run(command: string, ...args: string[]) {
   return runWith(command, undefined, ...args);
@@ -788,6 +981,7 @@ function drawLesson() {
 async function restore(autoStudy = true) {
   input.value = "";
   files = [];
+  filePages = {};
   renderFiles();
   showProposal();
   feed.replaceChildren();
@@ -863,12 +1057,12 @@ button("close-panel").onclick = () => {
   renderSessions();
   paint();
 };
-for (const control of manageButtons) {
-  control.onclick = () => {
-    const target = control.dataset.panel as Exclude<PanelMode, null>;
-    void openPanel(target);
-  };
-}
+button("open-settings").onclick = () => {
+  void openPanel("settings");
+};
+button("open-proposals").onclick = () => {
+  void openPanel("proposals");
+};
 get<HTMLFormElement>("session-form").onsubmit = (event) => {
   event.preventDefault();
   const name = field("session-name").value.trim();
@@ -894,10 +1088,6 @@ input.onkeydown = (event) => {
     get<HTMLFormElement>("compose").requestSubmit();
   }
 };
-for (const key of ["endpoint", "model"] as const)
-  field(key).oninput = () => {
-    settings[key] = field(key).value.trim();
-  };
 get<HTMLFormElement>("compose").onsubmit = (event) => {
   event.preventDefault();
   if (proposal) {
@@ -907,6 +1097,11 @@ get<HTMLFormElement>("compose").onsubmit = (event) => {
   if (button("send").disabled) return;
   void work(async () => {
     const text = input.value.trim();
+    const pages: Record<number, string> = {};
+    files.forEach((f, idx) => {
+      const spec = filePages[f]?.trim();
+      if (spec) pages[idx] = spec;
+    });
     if (mode === "study") {
       lesson = await json<Lesson>("study", String(lesson ? lesson.exchanges.length + 1 : 0), text);
       drawLesson();
@@ -928,6 +1123,7 @@ get<HTMLFormElement>("compose").onsubmit = (event) => {
       const draftExtra: RunOptions = {
         ...(targetNote.trim() ? { target: targetNote.trim() } : {}),
         ...(exampleNotes.length ? { examples: [...exampleNotes] } : {}),
+        ...(Object.keys(pages).length ? { pages } : {}),
       };
       showProposal(
         await jsonWith<Proposal>(
@@ -944,13 +1140,30 @@ get<HTMLFormElement>("compose").onsubmit = (event) => {
       renderExamples();
     } else {
       const question = text || "请结合我的笔记整理这些素材";
+      const askExtra: RunOptions | undefined =
+        selectedScope || Object.keys(pages).length
+          ? {
+              ...(selectedScope ? { scope: selectedScope } : {}),
+              ...(Object.keys(pages).length ? { pages } : {}),
+            }
+          : undefined;
       const result = await jsonWith<Reply>(
         "ask",
-        selectedScope ? { scope: selectedScope } : undefined,
+        askExtra,
         question,
         ...files,
       );
-      line("我", [question, ...files.map(basename)].join("\n"));
+      line(
+        "我",
+        [
+          question,
+          ...files.map(
+            (f) =>
+              basename(f) +
+              (filePages[f]?.trim() ? `（第 ${filePages[f].trim()} 页）` : ""),
+          ),
+        ].join("\n"),
+      );
       if (result.reply) line("笔记助手", result.reply);
       if (result.proposal) showProposal(result.proposal);
       sessions.push(session);
@@ -958,6 +1171,7 @@ get<HTMLFormElement>("compose").onsubmit = (event) => {
     }
     input.value = "";
     files = [];
+    filePages = {};
     renderFiles();
   });
 };
@@ -997,8 +1211,5 @@ button("export").onclick = () =>
   });
 void work(async () => {
   settings = await api.load();
-  field("endpoint").value = settings.endpoint;
-  field("model").value = settings.model;
-
   await restore();
 });

@@ -14,20 +14,15 @@
     <h2>会话</h2>
     <div id="sessions"></div>
     <form id="session-form"><input id="session-name" aria-label="新会话名称" placeholder="新建会话" required><button aria-label="创建会话">＋</button></form>
-    <h2>库内管理</h2>
-    <div id="manage" role="group" aria-label="库内管理">
-      <button type="button" data-panel="proposals">历史提案</button>
-      <button type="button" data-panel="style">风格指南</button>
-      <button type="button" data-panel="memory">长期记忆</button>
+    <div class="aside-foot">
+      <button type="button" id="open-settings" aria-label="设置">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.8 12h2.4M18.8 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7"/></svg>
+        <span>设置</span>
+      </button>
     </div>
-    <details id="settings"><summary>模型设置</summary>
-      <label>服务地址 <input id="endpoint" type="url"></label>
-      <label>模型 <input id="model"></label>
-      <label>API Key（本次使用） <input id="key" type="password" autocomplete="off"></label>
-    </details>
   </aside>
   <main>
-    <header><button id="toggle" aria-label="切换侧栏" aria-expanded="true" title="切换侧栏"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 4v16"/></svg></button><h2 id="current"></h2><span id="status" role="status"></span><button id="distill">讨论转笔记</button><button type="button" id="close-panel" hidden>返回会话</button></header>
+    <header><button id="toggle" aria-label="切换侧栏" aria-expanded="true" title="切换侧栏"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 4v16"/></svg></button><h2 id="current"></h2><span id="status" role="status"></span><button type="button" id="open-proposals">历史提案</button><button id="distill">讨论转笔记</button><button type="button" id="close-panel" hidden>返回会话</button></header>
     <section id="cover">
       <img src="hills.svg" alt="">
       <time id="date"></time>
@@ -36,7 +31,7 @@
       <p id="hint"></p>
     </section>
     <section id="feed" aria-label="会话记录"></section>
-    <section id="panel" hidden aria-label="库内管理面板"></section>
+    <section id="panel" hidden aria-label="设置与提案面板"></section>
     <section id="proposal" hidden aria-label="待审提案">
       <h2 id="proposal-title"></h2><p id="reason"></p>
       <pre id="diff" tabindex="0"></pre>

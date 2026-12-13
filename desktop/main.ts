@@ -103,7 +103,12 @@ app.whenReady().then(() => {
       args: string[],
       session: string,
       key: string,
-      extra?: { scope?: string; target?: string; examples?: string[] },
+      extra?: {
+        scope?: string;
+        target?: string;
+        examples?: string[];
+        pages?: Record<number, string>;
+      },
     ) => {
       if (!commands.has(command)) throw Error("不支持此操作");
       if (command === "export") {
@@ -136,6 +141,13 @@ app.whenReady().then(() => {
         for (const ex of extra.examples) {
           if (typeof ex === "string" && ex.trim()) {
             options.push("--example", ex.trim());
+          }
+        }
+      }
+      if (extra?.pages && ["ask", "draft"].includes(command)) {
+        for (const [idx, spec] of Object.entries(extra.pages)) {
+          if (/^\d+$/.test(idx) && typeof spec === "string" && spec.trim()) {
+            options.push("--pages", `${idx}=${spec.trim()}`);
           }
         }
       }
@@ -184,7 +196,7 @@ app.whenReady().then(() => {
           {
             env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
             windowsHide: true,
-            maxBuffer: 16_000_000,
+            maxBuffer: 32_000_000,
           },
           (error, stdout, stderr) => {
             if (error) reject(Error(stderr.trim() || error.message));
