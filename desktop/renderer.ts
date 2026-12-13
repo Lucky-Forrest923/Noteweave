@@ -7,6 +7,25 @@ type Proposal = {
   exportOnly?: boolean;
   destination?: string;
 };
+type ProposalSummary = {
+  id: string;
+  target: string;
+  reason: string;
+  exportOnly: boolean;
+  destination?: string;
+  status: "ready" | "applied" | "stale" | "export";
+  updatedAt: number;
+};
+type MemoryEntry = {
+  id: string;
+  scope: string;
+  rule: string;
+  category?: string;
+  updatedAt?: string;
+};
+type VaultTree = { dirs: string[]; notes: string[] };
+type PanelMode = "proposals" | "style" | "memory" | null;
+type RunOptions = { scope?: string; target?: string; examples?: string[] };
 type Turn = {
   question: string;
   answer: string;
@@ -28,6 +47,7 @@ type Bridge = {
     args: string[],
     session: string,
     key: string,
+    extra?: RunOptions,
   ): Promise<string>;
 };
 const api = (window as Window & { noteweave?: Bridge }).noteweave!;
@@ -37,15 +57,48 @@ const field = (id: string) => get<HTMLInputElement>(id);
 const button = (id: string) => get<HTMLButtonElement>(id);
 const input = get<HTMLTextAreaElement>("input");
 const feed = get("feed");
+const panel = get("panel");
 const modes = [
   ...document.querySelectorAll<HTMLButtonElement>("#modes button"),
 ];
+const manageButtons = [
+  ...document.querySelectorAll<HTMLButtonElement>("#manage button"),
+];
+const panelLabels: Record<Exclude<PanelMode, null>, string> = {
+  proposals: "历史提案",
+  style: "风格指南",
+  memory: "长期记忆",
+};
+const proposalStatusLabels: Record<
+  ProposalSummary["status"],
+  { text: string; cls: string }
+> = {
+  ready: { text: "可写入", cls: "badge-ready" },
+  applied: { text: "已写入", cls: "badge-applied" },
+  stale: { text: "原文已变更", cls: "badge-stale" },
+  export: { text: "待导出", cls: "badge-export" },
+};
+const memoryCategoryLabels: Record<string, string> = {
+  preference: "偏好",
+  mistake: "易错点",
+  convention: "约定",
+  profile: "背景",
+};
 const basename = (file: string) => file.split(/[\\/]/).at(-1) ?? file;
 
 let settings: Settings = { vault: "", endpoint: "", model: "" };
 let session = "日常",
   sessions = [session],
   files: string[] = [];
+let vaultTree: VaultTree = { dirs: [], notes: [] };
+let selectedScope = "",
+  targetNote = "",
+  exampleNotes: string[] = [];
+let panelMode: PanelMode = null;
+let styleText = "",
+  styleEditing = false,
+  styleFilter = "";
+const styleSelected = new Set<string>();
 let proposal: Proposal | undefined;
 let mode = "chat",
   busy = false;
@@ -74,7 +127,7 @@ function paint() {
   get("hint").textContent = !settings.vault ? "" : mode === "study" ? "今天想学懂什么？"
     : mode === "search" ? "查找笔记中的字句" : mode === "draft" ? "添加素材，写下整理要求" : "写下此刻的想法";
   field("session-name").disabled = !settings.vault || busy;
-  get("current").textContent = session;
+  get("current").textContent = panelMode ? panelLabels[panelMode] : session;
   get("status").textContent = busy ? "处理中…" : "";
   const enabled = !busy && Boolean(settings.vault);
   button("vault").disabled = busy;
@@ -82,7 +135,23 @@ function paint() {
   const complete = studying && lesson?.exchanges.at(-1)?.step.question === "";
   button("distill").textContent = studying ? "学习转笔记" : "讨论转笔记";
   button("distill").disabled = !enabled || (studying ? !lesson?.exchanges.length : !feed.hasChildNodes());
+  button("close-panel").hidden = !panelMode;
+  button("close-panel").disabled = !enabled;
   button("attach").disabled = !enabled || studying || mode === "search";
+  const scopeSelect = get<HTMLSelectElement>("scope");
+  scopeSelect.hidden = !settings.vault || studying || mode === "draft";
+  scopeSelect.disabled = !enabled;
+  scopeSelect.classList.toggle("active", Boolean(selectedScope));
+  get("draft-options").hidden = !settings.vault || mode !== "draft";
+  get("examples").hidden = !settings.vault || mode !== "draft" || !exampleNotes.length;
+  field("target-note").disabled = !enabled;
+  button("clear-target").hidden = !targetNote.trim();
+  button("clear-target").disabled = !enabled;
+  const examplePicker = get<HTMLSelectElement>("example-picker");
+  examplePicker.disabled =
+    !enabled ||
+    exampleNotes.length >= 8 ||
+    !vaultTree.notes.some((n) => !exampleNotes.includes(n));
   button("send").disabled =
     !enabled || (studying && (complete || !input.value.trim())) || (!input.value.trim() && (!files.length || mode === "search"));
   const sendLabel = mode === "search" ? "搜索" : "发送";
@@ -96,10 +165,20 @@ function paint() {
     control.disabled = !enabled;
     control.setAttribute("aria-pressed", String(control.dataset.mode === mode));
   }
+  for (const control of manageButtons) {
+    control.disabled = !enabled;
+    control.setAttribute("aria-pressed", String(control.dataset.panel === panelMode));
+  }
   for (const control of document.querySelectorAll<HTMLButtonElement>(
     "#proposal button, #session-form button",
   ))
     control.disabled = !enabled;
+  for (const control of panel.querySelectorAll<
+    HTMLButtonElement | HTMLInputElement | HTMLTextAreaElement
+  >("button, input, textarea")) {
+    control.disabled = !enabled;
+  }
+  if (enabled && panelMode === "style") syncStyleControls();
   button("revise").disabled = !enabled || !input.value.trim();
 }
 function renderSessions() {
@@ -107,15 +186,489 @@ function renderSessions() {
     ...[...new Set([...sessions, session])].sort().map((name) => {
       const control = document.createElement("button");
       control.textContent = name;
-      control.setAttribute("aria-pressed", String(name === session));
+      control.setAttribute("aria-pressed", String(!panelMode && name === session));
       control.onclick = () =>
         void work(async () => {
+          closePanel();
           session = name;
           await restore();
         });
       return control;
     }),
   );
+}
+function renderExamplePicker() {
+  const picker = get<HTMLSelectElement>("example-picker");
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent =
+    exampleNotes.length >= 8 ? "最多选择 8 篇范例" : "＋ 选择库内范例…";
+  const choices = vaultTree.notes
+    .filter((notePath) => !exampleNotes.includes(notePath))
+    .map((notePath) => {
+      const option = document.createElement("option");
+      option.value = notePath;
+      option.textContent = notePath;
+      return option;
+    });
+  picker.replaceChildren(placeholder, ...choices);
+  picker.value = "";
+}
+function renderExamples() {
+  get("examples").replaceChildren(
+    ...exampleNotes.map((notePath, index) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.textContent = "范例：" + notePath + " ×";
+      chip.setAttribute("aria-label", "移除范例 " + notePath);
+      chip.onclick = () => {
+        if (!busy) {
+          exampleNotes.splice(index, 1);
+          renderExamplePicker();
+          renderExamples();
+          paint();
+        }
+      };
+      return chip;
+    }),
+  );
+}
+function renderTreeControls() {
+  const scopeSelect = get<HTMLSelectElement>("scope");
+  if (selectedScope && !vaultTree.dirs.includes(selectedScope)) {
+    selectedScope = "";
+  }
+  const allOption = document.createElement("option");
+  allOption.value = "";
+  allOption.textContent = "全部目录";
+  const dirOptions = vaultTree.dirs.map((dir) => {
+    const option = document.createElement("option");
+    option.value = dir;
+    option.textContent = dir;
+    return option;
+  });
+  scopeSelect.replaceChildren(allOption, ...dirOptions);
+  scopeSelect.value = selectedScope;
+
+  get("vault-notes").replaceChildren(
+    ...vaultTree.notes.map((notePath) => {
+      const option = document.createElement("option");
+      option.value = notePath;
+      return option;
+    }),
+  );
+  exampleNotes = exampleNotes
+    .filter((n) => vaultTree.notes.includes(n))
+    .slice(0, 8);
+  renderExamplePicker();
+  renderExamples();
+}
+async function refreshTree() {
+  vaultTree = settings.vault
+    ? await json<VaultTree>("tree")
+    : { dirs: [], notes: [] };
+  renderTreeControls();
+}
+function closePanel() {
+  panelMode = null;
+  panel.hidden = true;
+  panel.replaceChildren();
+}
+function syncStyleControls() {
+  const count = styleSelected.size;
+  const countEl = panel.querySelector(".picker-count");
+  if (countEl) countEl.textContent = `已选 ${count} / 8 篇`;
+  for (const box of panel.querySelectorAll<HTMLInputElement>(
+    '.note-picker input[type="checkbox"]',
+  )) {
+    box.disabled = count >= 8 && !box.checked;
+  }
+  const learnBtn = panel.querySelector<HTMLButtonElement>("#learn-style-btn");
+  if (learnBtn) learnBtn.disabled = count < 1 || count > 8;
+}
+function renderProposalsPanel(items: ProposalSummary[]) {
+  const head = document.createElement("div");
+  head.className = "panel-head";
+  const h2 = document.createElement("h2");
+  h2.textContent = "历史提案";
+  const desc = document.createElement("p");
+  desc.textContent = "保存在 .note-agent/proposals/ 中，可随时回看差异、修订或写入。";
+  head.append(h2, desc);
+
+  if (!items.length) {
+    const empty = document.createElement("p");
+    empty.className = "panel-empty";
+    empty.textContent = "暂无历史提案。在「对话」「学习」或「整理素材」中生成的修改提案会保留在这里。";
+    panel.replaceChildren(head, empty);
+    return;
+  }
+
+  const list = document.createElement("div");
+  list.className = "panel-list";
+  const fmt = new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  for (const item of items) {
+    const card = document.createElement("div");
+    card.className = "panel-item";
+    const row = document.createElement("div");
+    row.className = "panel-item-head";
+    const title = document.createElement("div");
+    title.className = "panel-item-title";
+    title.textContent = item.exportOnly
+      ? (item.destination === "desktop" ? "系统桌面 · " : "导出 · ") + item.target
+      : item.target;
+    const statusInfo = proposalStatusLabels[item.status] ?? {
+      text: item.status,
+      cls: "",
+    };
+    const badge = document.createElement("span");
+    badge.className = "badge " + statusInfo.cls;
+    badge.textContent = statusInfo.text;
+    const time = document.createElement("span");
+    time.className = "panel-item-meta";
+    time.textContent = fmt.format(new Date(item.updatedAt));
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.textContent = "查看差异";
+    openBtn.onclick = () =>
+      void work(async () => {
+        const loaded = await json<Proposal>("show", item.id);
+        closePanel();
+        showProposal(loaded);
+        renderSessions();
+      });
+    row.append(title, badge, time, openBtn);
+    const reason = document.createElement("div");
+    reason.className = "panel-item-meta";
+    reason.textContent = item.reason || "未填写修改理由";
+    card.append(row, reason);
+    list.append(card);
+  }
+  panel.replaceChildren(head, list);
+}
+function renderStylePanel() {
+  const head = document.createElement("div");
+  head.className = "panel-head";
+  const h2 = document.createElement("h2");
+  h2.textContent = "写作风格指南";
+  const desc = document.createElement("p");
+  desc.textContent = "保存在 .note-agent/style.md，起草与润色笔记时会优先参考这里的习惯。";
+  head.append(h2, desc);
+
+  const currentSection = document.createElement("div");
+  const currentTitle = document.createElement("h3");
+  currentTitle.textContent = "当前风格画像";
+  currentSection.append(currentTitle);
+
+  if (styleEditing) {
+    const editor = document.createElement("textarea");
+    editor.className = "style-editor";
+    editor.rows = 9;
+    editor.value = styleText;
+    editor.placeholder = "用 Markdown 写下你的结构、记法、语气或数学符号偏好…";
+    const actions = document.createElement("div");
+    actions.className = "panel-actions";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "primary";
+    saveBtn.textContent = "保存修改";
+    saveBtn.onclick = () =>
+      void work(async () => {
+        const res = await json<{ style: string }>("save-style", editor.value);
+        styleText = res.style;
+        styleEditing = false;
+        renderStylePanel();
+      });
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = "取消";
+    cancelBtn.onclick = () => {
+      styleEditing = false;
+      renderStylePanel();
+      paint();
+    };
+    actions.append(saveBtn, cancelBtn);
+    currentSection.append(editor, actions);
+  } else if (styleText.trim()) {
+    const preview = document.createElement("div");
+    preview.className = "prose style-preview";
+    try {
+      preview.innerHTML = markdown.render(styleText);
+    } catch {
+      preview.className = "plain style-preview";
+      preview.textContent = styleText;
+    }
+    const actions = document.createElement("div");
+    actions.className = "panel-actions";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.textContent = "编辑指南";
+    editBtn.onclick = () => {
+      styleEditing = true;
+      renderStylePanel();
+      paint();
+    };
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "danger-link";
+    clearBtn.textContent = "清空";
+    clearBtn.onclick = () =>
+      void work(async () => {
+        const res = await json<{ style: string }>("save-style", "");
+        styleText = res.style;
+        renderStylePanel();
+      });
+    actions.append(editBtn, clearBtn);
+    currentSection.append(preview, actions);
+  } else {
+    const empty = document.createElement("p");
+    empty.className = "panel-empty";
+    empty.textContent = "尚未设置风格指南。你可以从下方的亲写笔记中提炼，也可以直接手写。";
+    const actions = document.createElement("div");
+    actions.className = "panel-actions";
+    const writeBtn = document.createElement("button");
+    writeBtn.type = "button";
+    writeBtn.textContent = "手动编写";
+    writeBtn.onclick = () => {
+      styleEditing = true;
+      renderStylePanel();
+      paint();
+    };
+    actions.append(writeBtn);
+    currentSection.append(empty, actions);
+  }
+
+  const learnSection = document.createElement("div");
+  learnSection.className = "panel-section";
+  const learnTitle = document.createElement("h3");
+  learnTitle.textContent = "从亲写笔记归纳风格（1–8 篇）";
+  const pickerBar = document.createElement("div");
+  pickerBar.className = "picker-bar";
+  const filterInput = document.createElement("input");
+  filterInput.type = "search";
+  filterInput.placeholder = "筛选库内笔记…";
+  filterInput.value = styleFilter;
+  const countEl = document.createElement("span");
+  countEl.className = "picker-count";
+  pickerBar.append(filterInput, countEl);
+
+  const pickerList = document.createElement("div");
+  pickerList.className = "note-picker";
+  const renderRows = () => {
+    const q = styleFilter.trim().toLowerCase();
+    const matched = vaultTree.notes.filter((n) => n.toLowerCase().includes(q));
+    if (!matched.length) {
+      const empty = document.createElement("div");
+      empty.className = "panel-empty";
+      empty.textContent = vaultTree.notes.length
+        ? "没有匹配的笔记路径"
+        : "当前笔记库中尚无 Markdown 笔记";
+      pickerList.replaceChildren(empty);
+      return;
+    }
+    pickerList.replaceChildren(
+      ...matched.map((notePath) => {
+        const row = document.createElement("label");
+        row.className = "pick-row";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = styleSelected.has(notePath);
+        cb.onchange = () => {
+          if (cb.checked) {
+            if (styleSelected.size < 8) styleSelected.add(notePath);
+            else cb.checked = false;
+          } else {
+            styleSelected.delete(notePath);
+          }
+          syncStyleControls();
+        };
+        const text = document.createElement("span");
+        text.textContent = notePath;
+        row.append(cb, text);
+        return row;
+      }),
+    );
+    syncStyleControls();
+  };
+  filterInput.oninput = () => {
+    styleFilter = filterInput.value;
+    renderRows();
+  };
+
+  const learnActions = document.createElement("div");
+  learnActions.className = "panel-actions";
+  const learnBtn = document.createElement("button");
+  learnBtn.type = "button";
+  learnBtn.id = "learn-style-btn";
+  learnBtn.className = "primary";
+  learnBtn.textContent = "从所选笔记生成风格指南";
+  learnBtn.onclick = () =>
+    void work(async () => {
+      const chosen = [...styleSelected];
+      const res = await json<{ style: string }>("learn-style", ...chosen);
+      styleText = res.style;
+      styleEditing = false;
+      renderStylePanel();
+    });
+  learnActions.append(learnBtn);
+
+  learnSection.append(learnTitle, pickerBar, pickerList, learnActions);
+  panel.replaceChildren(head, currentSection, learnSection);
+  renderRows();
+  syncStyleControls();
+}
+function renderMemoryPanel(items: MemoryEntry[]) {
+  const head = document.createElement("div");
+  head.className = "panel-head";
+  const h2 = document.createElement("h2");
+  h2.textContent = "长期记忆与偏好";
+  const desc = document.createElement("p");
+  desc.textContent = "保存在 .note-agent/memory/，对话与整理笔记时会自动按范围召回。";
+  head.append(h2, desc);
+
+  const form = document.createElement("form");
+  form.className = "memory-form";
+  const scopeList = document.createElement("datalist");
+  scopeList.id = "memory-scopes";
+  for (const s of ["全局", ...vaultTree.dirs]) {
+    const opt = document.createElement("option");
+    opt.value = s;
+    scopeList.append(opt);
+  }
+  const scopeLabel = document.createElement("label");
+  scopeLabel.className = "memory-scope-field";
+  scopeLabel.textContent = "适用范围";
+  const scopeInput = document.createElement("input");
+  scopeInput.setAttribute("list", "memory-scopes");
+  scopeInput.placeholder = "全局 或 子目录/主题";
+  scopeLabel.append(scopeInput);
+
+  const ruleLabel = document.createElement("label");
+  ruleLabel.className = "memory-rule-field";
+  ruleLabel.textContent = "偏好或约定";
+  const ruleInput = document.createElement("input");
+  ruleInput.placeholder = "例如：先写适用条件，再给出推导和复杂度";
+  ruleInput.required = true;
+  ruleLabel.append(ruleInput);
+
+  const addBtn = document.createElement("button");
+  addBtn.type = "submit";
+  addBtn.className = "primary";
+  addBtn.textContent = "添加记忆";
+  form.append(scopeLabel, ruleLabel, addBtn, scopeList);
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const rule = ruleInput.value.trim();
+    if (!rule) return;
+    const scope = scopeInput.value.trim() || "全局";
+    void work(async () => {
+      await json("remember", scope, rule);
+      const refreshed = await json<MemoryEntry[]>("memory");
+      renderMemoryPanel(refreshed);
+    });
+  };
+
+  if (!items.length) {
+    const empty = document.createElement("p");
+    empty.className = "panel-empty";
+    empty.textContent = "暂无长期记忆。你可以在上方手动添加，或在对话中直接说明偏好。";
+    panel.replaceChildren(head, form, empty);
+    return;
+  }
+
+  const list = document.createElement("div");
+  list.className = "panel-list";
+  const fmt = new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+  });
+  for (const item of items) {
+    const card = document.createElement("div");
+    card.className = "panel-item";
+    const row = document.createElement("div");
+    row.className = "panel-item-head";
+    const scopeBadge = document.createElement("span");
+    scopeBadge.className = "badge";
+    scopeBadge.textContent = item.scope || "全局";
+    row.append(scopeBadge);
+    if (item.category && memoryCategoryLabels[item.category]) {
+      const catBadge = document.createElement("span");
+      catBadge.className = "badge badge-export";
+      catBadge.textContent = memoryCategoryLabels[item.category];
+      row.append(catBadge);
+    }
+    const spacer = document.createElement("span");
+    spacer.className = "panel-item-title";
+    row.append(spacer);
+    if (item.updatedAt) {
+      const ts = Date.parse(item.updatedAt);
+      if (Number.isFinite(ts)) {
+        const meta = document.createElement("span");
+        meta.className = "panel-item-meta";
+        meta.textContent = fmt.format(new Date(ts));
+        row.append(meta);
+      }
+    }
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "danger-link";
+    removeBtn.textContent = "移除";
+    removeBtn.onclick = () =>
+      void work(async () => {
+        await json("forget", item.id);
+        const refreshed = await json<MemoryEntry[]>("memory");
+        renderMemoryPanel(refreshed);
+      });
+    row.append(removeBtn);
+    const body = document.createElement("div");
+    body.className = "panel-item-body";
+    body.textContent = item.rule;
+    card.append(row, body);
+    list.append(card);
+  }
+  panel.replaceChildren(head, form, list);
+}
+async function openPanel(next: Exclude<PanelMode, null>) {
+  if (panelMode === next) {
+    closePanel();
+    renderSessions();
+    paint();
+    return;
+  }
+  await work(async () => {
+    if (next === "proposals") {
+      const items = await json<ProposalSummary[]>("proposals");
+      showProposal();
+      panelMode = next;
+      panel.hidden = false;
+      renderSessions();
+      renderProposalsPanel(items);
+    } else if (next === "style") {
+      await refreshTree();
+      const res = await json<{ style: string }>("style");
+      showProposal();
+      panelMode = next;
+      panel.hidden = false;
+      renderSessions();
+      styleText = res.style;
+      styleEditing = false;
+      styleFilter = "";
+      styleSelected.clear();
+      renderStylePanel();
+    } else {
+      await refreshTree();
+      const items = await json<MemoryEntry[]>("memory");
+      showProposal();
+      panelMode = next;
+      panel.hidden = false;
+      renderSessions();
+      renderMemoryPanel(items);
+    }
+  });
 }
 function renderFiles() {
   get("attachments").replaceChildren(
@@ -181,12 +734,26 @@ function line(name: string, text: string) {
   feed.append(article);
   article.scrollIntoView({ block: article.offsetHeight > feed.clientHeight ? "start" : "nearest" });
 }
-async function run(command: string, ...args: string[]) {
+async function runWith(
+  command: string,
+  extra: RunOptions | undefined,
+  ...args: string[]
+) {
   await api.save(settings);
-  return api.run(command, args, session, field("key").value);
+  return api.run(command, args, session, field("key").value, extra);
+}
+async function run(command: string, ...args: string[]) {
+  return runWith(command, undefined, ...args);
+}
+async function jsonWith<T>(
+  command: string,
+  extra: RunOptions | undefined,
+  ...args: string[]
+): Promise<T> {
+  return JSON.parse(await runWith(command, extra, ...args)) as T;
 }
 async function json<T>(command: string, ...args: string[]): Promise<T> {
-  return JSON.parse(await run(command, ...args)) as T;
+  return jsonWith<T>(command, undefined, ...args);
 }
 async function work(action: () => Promise<void>) {
   if (busy) return;
@@ -225,6 +792,7 @@ async function restore(autoStudy = true) {
   showProposal();
   feed.replaceChildren();
   if (settings.vault) {
+    await refreshTree();
     sessions = await json<string[]>("sessions");
     lesson = await json<Lesson | null>("lesson");
     if (autoStudy && lesson) mode = "study";
@@ -242,6 +810,8 @@ async function restore(autoStudy = true) {
         ].join("\n"),
       );
     }
+  } else {
+    renderTreeControls();
   }
   renderSessions();
 }
@@ -251,6 +821,11 @@ button("vault").onclick = () =>
     if (vault) {
       settings.vault = vault;
       session = "日常";
+      selectedScope = "";
+      targetNote = "";
+      field("target-note").value = "";
+      exampleNotes = [];
+      closePanel();
       await restore();
     }
   });
@@ -259,11 +834,47 @@ button("attach").onclick = () =>
     files = [...new Set([...files, ...(await api.pick(false))])];
     renderFiles();
   });
+get<HTMLSelectElement>("scope").onchange = () => {
+  selectedScope = get<HTMLSelectElement>("scope").value;
+  paint();
+};
+field("target-note").oninput = () => {
+  targetNote = field("target-note").value;
+  paint();
+};
+button("clear-target").onclick = () => {
+  targetNote = "";
+  field("target-note").value = "";
+  paint();
+};
+get<HTMLSelectElement>("example-picker").onchange = () => {
+  const picker = get<HTMLSelectElement>("example-picker");
+  const chosen = picker.value;
+  if (chosen && !exampleNotes.includes(chosen) && exampleNotes.length < 8) {
+    exampleNotes.push(chosen);
+    renderExamplePicker();
+    renderExamples();
+    paint();
+  }
+  picker.value = "";
+};
+button("close-panel").onclick = () => {
+  closePanel();
+  renderSessions();
+  paint();
+};
+for (const control of manageButtons) {
+  control.onclick = () => {
+    const target = control.dataset.panel as Exclude<PanelMode, null>;
+    void openPanel(target);
+  };
+}
 get<HTMLFormElement>("session-form").onsubmit = (event) => {
   event.preventDefault();
   const name = field("session-name").value.trim();
   if (name && settings.vault)
     void work(async () => {
+      closePanel();
       session = name;
       field("session-name").value = "";
       await restore();
@@ -302,20 +913,43 @@ get<HTMLFormElement>("compose").onsubmit = (event) => {
       sessions.push(session);
       renderSessions();
     } else if (mode === "search") {
-      const hits = await json<Hit[]>("search", text);
+      const hits = await jsonWith<Hit[]>(
+        "search",
+        selectedScope ? { scope: selectedScope } : undefined,
+        text,
+      );
       line(
-        "检索 · " + text,
+        "检索 · " + text + (selectedScope ? "（" + selectedScope + "）" : ""),
         hits.map((hit) => hit.path + "\n" + hit.excerpt).join("\n\n") ||
           "没有匹配的笔记",
       );
     } else if (mode === "draft") {
       if (!files.length) throw Error("请先添加素材");
+      const draftExtra: RunOptions = {
+        ...(targetNote.trim() ? { target: targetNote.trim() } : {}),
+        ...(exampleNotes.length ? { examples: [...exampleNotes] } : {}),
+      };
       showProposal(
-        await json<Proposal>("draft", text || "按个人风格整理素材", ...files),
+        await jsonWith<Proposal>(
+          "draft",
+          draftExtra,
+          text || "按个人风格整理素材",
+          ...files,
+        ),
       );
+      targetNote = "";
+      field("target-note").value = "";
+      exampleNotes = [];
+      renderExamplePicker();
+      renderExamples();
     } else {
       const question = text || "请结合我的笔记整理这些素材";
-      const result = await json<Reply>("ask", question, ...files);
+      const result = await jsonWith<Reply>(
+        "ask",
+        selectedScope ? { scope: selectedScope } : undefined,
+        question,
+        ...files,
+      );
       line("我", [question, ...files.map(basename)].join("\n"));
       if (result.reply) line("笔记助手", result.reply);
       if (result.proposal) showProposal(result.proposal);
@@ -344,6 +978,7 @@ button("apply").onclick = () =>
     if (proposal && !proposal.exportOnly) {
       const result = await run("apply", proposal.id);
       showProposal();
+      await refreshTree();
       line("笔记库", result);
     }
   });

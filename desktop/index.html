@@ -14,6 +14,12 @@
     <h2>会话</h2>
     <div id="sessions"></div>
     <form id="session-form"><input id="session-name" aria-label="新会话名称" placeholder="新建会话" required><button aria-label="创建会话">＋</button></form>
+    <h2>库内管理</h2>
+    <div id="manage" role="group" aria-label="库内管理">
+      <button type="button" data-panel="proposals">历史提案</button>
+      <button type="button" data-panel="style">风格指南</button>
+      <button type="button" data-panel="memory">长期记忆</button>
+    </div>
     <details id="settings"><summary>模型设置</summary>
       <label>服务地址 <input id="endpoint" type="url"></label>
       <label>模型 <input id="model"></label>
@@ -21,7 +27,7 @@
     </details>
   </aside>
   <main>
-    <header><button id="toggle" aria-label="切换侧栏" aria-expanded="true" title="切换侧栏"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 4v16"/></svg></button><h2 id="current"></h2><span id="status" role="status"></span><button id="distill">讨论转笔记</button></header>
+    <header><button id="toggle" aria-label="切换侧栏" aria-expanded="true" title="切换侧栏"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 4v16"/></svg></button><h2 id="current"></h2><span id="status" role="status"></span><button id="distill">讨论转笔记</button><button type="button" id="close-panel" hidden>返回会话</button></header>
     <section id="cover">
       <img src="hills.svg" alt="">
       <time id="date"></time>
@@ -30,6 +36,7 @@
       <p id="hint"></p>
     </section>
     <section id="feed" aria-label="会话记录"></section>
+    <section id="panel" hidden aria-label="库内管理面板"></section>
     <section id="proposal" hidden aria-label="待审提案">
       <h2 id="proposal-title"></h2><p id="reason"></p>
       <pre id="diff" tabindex="0"></pre>
@@ -39,8 +46,17 @@
     <form id="compose">
       <div class="toolbar">
         <div id="modes" role="group" aria-label="操作"><button type="button" data-mode="chat">对话</button><button type="button" data-mode="study">学习</button><button type="button" data-mode="search">检索</button><button type="button" data-mode="draft">整理素材</button></div>
-        <button type="button" id="attach" aria-label="添加素材" title="添加素材"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m20 11-9 9a5.5 5.5 0 0 1-8-8l10-10a4 4 0 0 1 6 6l-10 10a2.2 2.2 0 0 1-3-3l9-9"/></svg></button>
+        <div class="toolbar-right">
+          <select id="scope" aria-label="检索与对话目录范围" title="限定检索与对话的子目录"><option value="">全部目录</option></select>
+          <button type="button" id="attach" aria-label="添加素材" title="添加素材"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m20 11-9 9a5.5 5.5 0 0 1-8-8l10-10a4 4 0 0 1 6 6l-10 10a2.2 2.2 0 0 1-3-3l9-9"/></svg></button>
+        </div>
       </div>
+      <div id="draft-options" hidden>
+        <label class="draft-field"><span>目标</span><input id="target-note" list="vault-notes" placeholder="自动判断（可输入或选库内 .md）" autocomplete="off"><button type="button" id="clear-target" aria-label="清除目标" hidden>×</button></label>
+        <label class="draft-field"><span>范例</span><select id="example-picker" aria-label="添加范例笔记"><option value="">＋ 选择库内范例…</option></select></label>
+      </div>
+      <datalist id="vault-notes"></datalist>
+      <div id="examples"></div>
       <div id="attachments"></div>
       <div class="input-row"><textarea id="input" rows="2" aria-label="输入"></textarea><button id="send" class="primary" aria-label="发送"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></div>
     </form>

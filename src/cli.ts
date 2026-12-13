@@ -9,11 +9,20 @@ import {
   sessions,
 } from "./chat.ts";
 import { advanceLesson, lesson, lessonSessions, lessonProposal } from "./lesson.ts";
-import { profile, learn } from "./profile.ts";
+import { profile, learn, saveProfile } from "./profile.ts";
 import fs from "node:fs";
 import { createTwoFilesPatch } from "diff";
 import { parseArgs } from "node:util";
-import { apply, byId, exportProposal, records, save, search } from "./vault.ts";
+import {
+  apply,
+  byId,
+  exportProposal,
+  listVault,
+  readNote,
+  records,
+  save,
+  search,
+} from "./vault.ts";
 import { draft } from "./agent.ts";
 
 const usage = `note-agent --vault DIR COMMAND
@@ -91,10 +100,20 @@ async function main() {
       if (args.length)
         return answer(root, v.session, args.join(" "), v.scope, v.file);
       break;
+    case "tree":
+      return listVault(root);
     case "style":
-      return profile(root) || "可用 learn-style 从亲写笔记生成风格画像";
-    case "learn-style":
-      return learn(root, args);
+      return v.json
+        ? { style: profile(root) }
+        : profile(root) || "可用 learn-style 从亲写笔记生成风格画像";
+    case "learn-style": {
+      const s = await learn(root, args);
+      return v.json ? { style: s } : s;
+    }
+    case "save-style": {
+      const s = saveProfile(root, args.join(" "));
+      return v.json ? { style: s } : s;
+    }
     case "distill": {
       const p = await fromChat(root, v.session, v.target, v.task);
       return v.json
@@ -118,23 +137,58 @@ async function main() {
       if (args.length) return search(root, args.join(" "), v.scope);
       break;
     case "remember":
-      if (args.length >= 2)
-        return save(root, "memory", {
+      if (args.length >= 2) {
+        const id = save(root, "memory", {
           scope: args[0],
           rule: args.slice(1).join(" "),
         });
+        return v.json ? { id } : id;
+      }
       break;
     case "memory":
-      return records(root, "memory");
+      return records(root, "memory")
+        .map((item) => {
+          const parsed =
+            typeof item.updatedAt === "string"
+              ? Date.parse(item.updatedAt)
+              : NaN;
+          const ts = Number.isFinite(parsed)
+            ? parsed
+            : fs.statSync(byId(root, "memory", item.id)).mtimeMs;
+          return { item, ts };
+        })
+        .sort((a, b) => b.ts - a.ts)
+        .map((x) => x.item);
     case "forget":
       fs.unlinkSync(byId(root, "memory", args[0]));
-      return "已移除偏好";
+      return v.json ? { removed: args[0] } : "已移除偏好";
     case "proposals":
-      return records(root, "proposals").map(({ id, target, reason }) => ({
-        id,
-        target,
-        reason,
-      }));
+      return records(root, "proposals")
+        .map((p) => {
+          const updatedAt = fs.statSync(byId(root, "proposals", p.id)).mtimeMs;
+          const exportOnly = Boolean(p.exportOnly);
+          let status: "export" | "applied" | "ready" | "stale" = "export";
+          if (!exportOnly) {
+            try {
+              const cur = readNote(root, p.target);
+              if (cur === p.after) status = "applied";
+              else if (cur === p.before) status = "ready";
+              else status = "stale";
+            } catch {
+              status = "stale";
+            }
+          }
+          return {
+            id: p.id,
+            target: p.target,
+            reason: p.reason,
+            exportOnly,
+            destination: p.destination,
+            status,
+            updatedAt,
+          };
+        })
+        .sort((a, b) => b.updatedAt - a.updatedAt);
     case "revise": {
       if (args.length < 2) throw Error("需要提案 ID 和修改意见");
       const p = await revise(root, args[0], args.slice(1).join(" "));
@@ -143,6 +197,19 @@ async function main() {
         : [p.reason, "提案 " + p.id, show(root, p.id)].join("\n");
     }
     case "show":
+      if (v.json) {
+        const p = JSON.parse(
+          fs.readFileSync(byId(root, "proposals", args[0]), "utf8"),
+        );
+        return {
+          id: p.id ?? args[0],
+          target: p.target,
+          reason: p.reason,
+          exportOnly: p.exportOnly,
+          destination: p.destination,
+          diff: show(root, args[0]),
+        };
+      }
       return show(root, args[0]);
     case "apply":
       return apply(root, args[0]);

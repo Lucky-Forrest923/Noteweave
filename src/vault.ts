@@ -118,6 +118,32 @@ export function search(root: string, query: string, scope?: string) {
     .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
     .slice(0, 12);
 }
+export function listVault(root: string): { dirs: string[]; notes: string[] } {
+  const dirs: string[] = [];
+  const notes: string[] = [];
+  function visit(dir: string) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (
+        e.name.startsWith(".") ||
+        e.isSymbolicLink() ||
+        e.name === "note-sources"
+      )
+        continue;
+      const full = path.join(dir, e.name);
+      const rel = path.relative(root, full).split(path.sep).join("/");
+      if (e.isDirectory()) {
+        dirs.push(rel);
+        visit(full);
+      } else if (e.isFile() && e.name.endsWith(".md")) {
+        notes.push(rel);
+      }
+    }
+  }
+  visit(root);
+  dirs.sort((a, b) => a.localeCompare(b, "zh-CN"));
+  notes.sort((a, b) => a.localeCompare(b, "zh-CN"));
+  return { dirs, notes };
+}
 export function records(root: string, group: string) {
   const dir = state(root, group);
   if (!fs.existsSync(dir)) return [];

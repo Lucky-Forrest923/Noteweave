@@ -49,6 +49,15 @@ const commands = new Set([
   "revise",
   "apply",
   "export",
+  "tree",
+  "style",
+  "learn-style",
+  "save-style",
+  "memory",
+  "remember",
+  "forget",
+  "proposals",
+  "show",
 ]);
 let authorizedExport: string | undefined;
 
@@ -88,7 +97,14 @@ app.whenReady().then(() => {
   );
   ipcMain.handle(
     "agent:run",
-    (_event, command: string, args: string[], session: string, key: string) => {
+    (
+      _event,
+      command: string,
+      args: string[],
+      session: string,
+      key: string,
+      extra?: { scope?: string; target?: string; examples?: string[] },
+    ) => {
       if (!commands.has(command)) throw Error("不支持此操作");
       if (command === "export") {
         if (
@@ -110,7 +126,33 @@ app.whenReady().then(() => {
           options.push(...files.flatMap((file) => ["--file", file]));
         else options.push("--task", text);
       }
-      if (["ask", "draft", "distill", "revise"].includes(command))
+      if (extra?.scope?.trim() && ["search", "ask"].includes(command)) {
+        options.push("--scope", extra.scope.trim());
+      }
+      if (extra?.target?.trim() && ["draft", "distill"].includes(command)) {
+        options.push("--target", extra.target.trim());
+      }
+      if (Array.isArray(extra?.examples) && command === "draft") {
+        for (const ex of extra.examples) {
+          if (typeof ex === "string" && ex.trim()) {
+            options.push("--example", ex.trim());
+          }
+        }
+      }
+      if (
+        [
+          "ask",
+          "draft",
+          "distill",
+          "revise",
+          "style",
+          "learn-style",
+          "save-style",
+          "show",
+          "remember",
+          "forget",
+        ].includes(command)
+      )
         options.push("--json");
       const env: NodeJS.ProcessEnv = {
         ...process.env,
