@@ -1,5 +1,12 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
+type ThemeMode = "light" | "dark" | "system";
+type Settings = {
+  vault: string;
+  endpoint: string;
+  model: string;
+  theme?: ThemeMode;
+};
 type RunOptions = {
   scope?: string;
   target?: string;
@@ -9,8 +16,7 @@ type RunOptions = {
 
 contextBridge.exposeInMainWorld("noteweave", {
   load: () => ipcRenderer.invoke("settings:load"),
-  save: (settings: { vault: string; endpoint: string; model: string }) =>
-    ipcRenderer.invoke("settings:save", settings),
+  save: (settings: Settings) => ipcRenderer.invoke("settings:save", settings),
   pick: (folder: boolean) => ipcRenderer.invoke("files:pick", folder),
   savePath: (name: string, desktop: boolean) =>
     ipcRenderer.invoke("files:save", name, desktop),
@@ -21,4 +27,26 @@ contextBridge.exposeInMainWorld("noteweave", {
     key: string,
     extra?: RunOptions,
   ) => ipcRenderer.invoke("agent:run", command, args, session, key, extra),
+  cancel: () => ipcRenderer.invoke("agent:cancel"),
+  onProgress: (listener: (stage: string) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, stage: string) =>
+      listener(stage);
+    ipcRenderer.on("agent:progress", wrapped);
+    return () => ipcRenderer.removeListener("agent:progress", wrapped);
+  },
+  onSystemTheme: (listener: (dark: boolean) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, dark: boolean) =>
+      listener(dark);
+    ipcRenderer.on("theme:system", wrapped);
+    return () => ipcRenderer.removeListener("theme:system", wrapped);
+  },
+  filePath: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return "";
+    }
+  },
+  pasteImage: (bytes?: Uint8Array) =>
+    ipcRenderer.invoke("files:paste-image", bytes),
 });

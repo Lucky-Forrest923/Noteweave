@@ -27,6 +27,7 @@ export async function learn(root: string, examples: string[]) {
   const r = await model(
     '根据范例归纳用户写笔记的习惯，输出 {"style":"Markdown 风格指南"}。聚焦内容取舍、标题与结构、长短句、标签、引文和不确定性的表达。每项用样例支持。样本不足时标出局限，仅归纳写作习惯。',
     [{ type: "text", text: JSON.stringify(samples) }],
+    "归纳风格指南",
   );
   if (typeof r.style !== "string" || !r.style.trim())
     throw Error("风格画像为空");

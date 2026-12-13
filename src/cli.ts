@@ -10,6 +10,7 @@ import {
 } from "./chat.ts";
 import { advanceLesson, lesson, lessonSessions, lessonProposal } from "./lesson.ts";
 import { profile, learn, saveProfile } from "./profile.ts";
+import { reportStage, setFallbackStage } from "./model.ts";
 import fs from "node:fs";
 import { createTwoFilesPatch } from "diff";
 import { parseArgs } from "node:util";
@@ -95,12 +96,16 @@ async function main() {
     case "sessions":
       return [...new Set([...sessions(root), ...lessonSessions(root)])];
     case "lesson": return lesson(root, v.session);
-    case "study": return advanceLesson(root, v.session, Number(args[0]), args.slice(1).join(" "));
+    case "study":
+      reportStage("准备学习指导");
+      return advanceLesson(root, v.session, Number(args[0]), args.slice(1).join(" "));
     case "study-note": {
+      reportStage("整理学习小结");
       const p = await lessonProposal(root, v.session);
       return { ...p, diff: show(root, p.id) };
     }
     case "ask": {
+      reportStage("检索相关笔记");
       const pageSpecs = resolvePageSpecs(v.file, v.pages);
       if (args.length && v.json) {
         const result = await respond(
@@ -131,6 +136,7 @@ async function main() {
         ? { style: profile(root) }
         : profile(root) || "可用 learn-style 从亲写笔记生成风格画像";
     case "learn-style": {
+      reportStage("读取范例笔记");
       const s = await learn(root, args);
       return v.json ? { style: s } : s;
     }
@@ -139,6 +145,7 @@ async function main() {
       return v.json ? { style: s } : s;
     }
     case "distill": {
+      reportStage("整理对话记录");
       const p = await fromChat(root, v.session, v.target, v.task);
       return v.json
         ? { ...p, diff: show(root, p.id) }
@@ -146,6 +153,7 @@ async function main() {
     }
     case "draft": {
       if (!args.length) throw Error("需要至少一个素材文件");
+      reportStage("准备整理素材");
       const p = await draft(
         root,
         args,
@@ -160,7 +168,10 @@ async function main() {
         : [p.reason, "提案 " + p.id, show(root, p.id)].join("\n");
     }
     case "search":
-      if (args.length) return search(root, args.join(" "), v.scope);
+      if (args.length) {
+        reportStage("检索笔记");
+        return search(root, args.join(" "), v.scope);
+      }
       break;
     case "remember":
       if (args.length >= 2) {
@@ -217,6 +228,8 @@ async function main() {
         .sort((a, b) => b.updatedAt - a.updatedAt);
     case "revise": {
       if (args.length < 2) throw Error("需要提案 ID 和修改意见");
+      setFallbackStage("修订待审提案");
+      reportStage("修订待审提案");
       const p = await revise(root, args[0], args.slice(1).join(" "));
       return v.json
         ? { ...p, diff: show(root, p.id) }
