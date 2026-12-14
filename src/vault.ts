@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
+import { searchVault } from "./retrieval.ts";
 
 export const hash = (data: string | Buffer) =>
   createHash("sha256").update(data).digest("hex");
@@ -63,60 +64,7 @@ export function terms(s: string) {
   );
 }
 export function search(root: string, query: string, scope?: string) {
-  const needles = terms(query);
-  const score = (s: string) =>
-    [...terms(s)].reduce(
-      (n, t) => n + (needles.has(t) ? (t.length > 1 ? 3 : 1) : 0),
-      0,
-    );
-  const hits: { path: string; score: number; excerpt: string }[] = [];
-  function visit(dir: string) {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (
-        e.name.startsWith(".") ||
-        e.isSymbolicLink() ||
-        e.name === "note-sources"
-      )
-        continue;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        visit(full);
-        continue;
-      }
-      if (!e.isFile() || !e.name.endsWith(".md")) continue;
-      if (!query.trim()) {
-        hits.push({
-          path: path.relative(root, full).split(path.sep).join("/"),
-          score: fs.statSync(full).mtimeMs,
-          excerpt: "",
-        });
-        continue;
-      }
-      let best = 0,
-        excerpt = "";
-      for (const line of fs.readFileSync(full, "utf8").split(/\r?\n/)) {
-        const n = score(line);
-        if (n > best) {
-          best = n;
-          excerpt = line.slice(0, 240);
-        }
-      }
-      const rel = path.relative(root, full).split(path.sep).join("/"),
-        rank = 2 * score(rel) + best;
-      if (rank) hits.push({ path: rel, score: rank, excerpt });
-    }
-  }
-  const dir = scope ? inside(root, scope) : root;
-  if (
-    scope
-      ?.split("/")
-      .some((part) => part.startsWith(".") || part === "note-sources")
-  )
-    throw Error("请选择笔记子目录");
-  visit(dir);
-  return hits
-    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
-    .slice(0, 12);
+  return searchVault(root, query, scope);
 }
 export function records(root: string, group: string) {
   const dir = state(root, group);
