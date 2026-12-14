@@ -1,5 +1,4 @@
 import { conversationContext } from "./context.ts";
-import { webSearch } from "./web.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +6,13 @@ import { createInterface } from "node:readline";
 import { model, ingest } from "./model.ts";
 import { draft, exportTitle, type NoteDestination } from "./agent.ts";
 import { profile } from "./profile.ts";
+import { createBuiltinChatTools } from "./tools/chat-builtins.ts";
+import {
+  createToolRegistry,
+  loadPluginTools,
+  type NoteHit,
+  type ToolExecutionContext,
+} from "./tools/registry.ts";
 import {
   inside,
   apply,
@@ -100,7 +106,9 @@ export async function respond(
     return { path: h.path, excerpt: body.slice(start, start + 4000) };
   }
   const pages = hits.map(readExcerpt);
-  const candidates = new Map(hits.map((hit) => [hit.path, hit]));
+  const candidates = new Map<string, NoteHit>(
+    hits.map((hit) => [hit.path, hit]),
+  );
   const queryTerms = terms(question);
   const recalled = records(root, "turns")
     .filter((t) => t.session !== session)
@@ -148,7 +156,42 @@ export async function respond(
     '用户明确要求制作、补写笔记或把已有内容保存为文件时，返回 {"action":"prepare_note","source":"attachments|archived|discussion|last_answer","destination":"vault|desktop|export","title":"建议文件名","task":"保留用户原始约束的整理要求","paths":["archived 中使用的路径"]}。新附件用于 attachments，明确指以前的附件用 archived，整理讨论用 discussion，原样保存上一条回答用 last_answer。通过对话理解指代、异议和变更，目标不明时只问一个具体问题。预览和保存由应用处理，不声称已经写入。';
   const localTools =
     '需要更准确的笔记依据时可以连续调用 {"action":"search_notes","query":"主题关键词"} 和 {"action":"read_note","path":"检索返回的路径","query":"要定位的小节或概念"}。看完结果再决定继续查、给出答案或准备提案。引用只能使用已读原文。每轮最多请求一个动作。';
-  const instructions = mode + routing + noteRouting + localTools + answerFormat;
+  const builtinTools = createBuiltinChatTools({
+    candidates,
+    readExcerpt,
+    onAttachment: (source) => {
+      attachments.push(source);
+      context.push(...source.parts);
+    },
+  });
+  const pluginTools = await loadPluginTools();
+  const registry = createToolRegistry(builtinTools, pluginTools);
+  const pluginCatalog = registry.formatPromptCatalog("chat");
+  const instructions =
+    mode +
+    routing +
+    noteRouting +
+    localTools +
+    (pluginCatalog ? "\n扩展工具：\n" + pluginCatalog + "\n" : "") +
+    answerFormat;
+  const toolContext: ToolExecutionContext = {
+    root,
+    scope,
+    session,
+    question,
+    archived,
+    registerCandidate: (hit) => {
+      if (!candidates.has(hit.path) || hit.score !== undefined) {
+        candidates.set(hit.path, hit);
+      }
+    },
+    recordReadPage: (page) => {
+      pages.push(page);
+    },
+    addWebSources: (sources) => {
+      webSources.push(...sources);
+    },
+  };
   let result = await model(instructions, context);
   let tool: string | undefined;
   const webSources: string[] = [];
@@ -232,58 +275,16 @@ export async function respond(
           "你想整理哪份素材？可以添加文件，或指定当前会话里之前发过的附件。",
       };
     }
-    const action = result.action;
-    if (
-      action === "search_notes" ||
-      action === "read_note" ||
-      action === "read_document" ||
-      action === "web_search"
-    ) {
-      const query =
-        typeof result.query === "string"
-          ? result.query.trim().slice(0, 500)
-          : "";
-      const rel = typeof result.path === "string" ? result.path : "";
-      const key = JSON.stringify([action, rel, query]);
-      let outcome: unknown;
-      if (used.has(key)) {
-        outcome = { error: "相同操作已执行，请换关键词或使用已有资料" };
-      } else if (action === "search_notes" && query) {
-        const found = search(root, query, scope);
-        found.forEach((hit) => candidates.set(hit.path, hit));
-        outcome = { hits: found };
-      } else if (action === "read_note" && candidates.has(rel)) {
-        const hit = query
-          ? search(root, query, scope).find((h) => h.path === rel)
-          : undefined;
-        const page = readExcerpt(hit ?? candidates.get(rel)!);
-        pages.push(page);
-        outcome = page;
-      } else if (action === "read_document" && archived.includes(rel)) {
-        const source = await ingest(
-          root,
-          inside(root, rel),
-          undefined,
-          question,
-        );
-        attachments.push(source);
-        context.push(...source.parts);
-        outcome = {
-          source: source.rel,
-          instruction: "保留适用的页码、幻灯片序号或单元格",
-        };
-      } else if (action === "web_search" && query) {
-        const found = await webSearch(query);
-        webSources.push(...found.sources.map((s) => s.title + " — " + s.url));
-        outcome = found;
-      } else {
-        outcome = { error: "需要有效检索词，或选择本轮返回的笔记及本会话附件" };
-      }
-      used.add(key);
-      if (action === "web_search" || !tool) tool = action;
+    const call = await registry.executeCall(result, toolContext, used, "chat");
+    if (call.handled) {
+      if (call.trackAsPrimaryTool === "always" || !tool) tool = call.action;
       context.push({
         type: "text",
-        text: JSON.stringify({ action, query, path: rel, result: outcome }),
+        text: JSON.stringify({
+          action: call.action,
+          ...call.args,
+          result: call.outcome,
+        }),
       });
       result = await model(
         step === 5
